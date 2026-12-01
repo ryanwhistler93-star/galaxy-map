@@ -87,3 +87,20 @@
 #rw-galaxy-map .gm-level-value { min-width: 92px; text-align: center; font-size: 12px; color: var(--gm-accent); font-variant-numeric: tabular-nums; }
 #rw-galaxy-map .gm-row.gm-edit { border-color: rgba(255, 166, 48, 0.45); background: rgba(22, 14, 4, 0.85); }
 #rw-galaxy-map .gm-row.gm-edit button.active { background: rgba(255, 166, 48, 0.22); border-color: #ffa630; }
+
+/* Star system view */
+#rw-galaxy-map.in-system > .gm-toolbar,
+#rw-galaxy-map.in-system > .gm-panel,
+#rw-galaxy-map.in-system > .gm-labels { display: none; }
+#rw-galaxy-map .gm-sys { position: absolute; inset: 0; pointer-events: none; }
+#rw-galaxy-map .gm-sys > .gm-toolbar,
+#rw-galaxy-map .gm-sys > .gm-panel { pointer-events: auto; }
+#rw-galaxy-map .gm-label.sys-star,
+#rw-galaxy-map .gm-label.sys-companion { color: #ffe9b8; font-weight: 600; font-size: 13px; letter-spacing: 0.06em; }
+#rw-galaxy-map .gm-label.sys-planet { color: #e3f0ff; font-size: 12px; }
+#rw-galaxy-map .gm-label.sys-belt { color: #b8ad9c; font-style: italic; }
+#rw-galaxy-map .gm-label.sys-moon { color: #9fb3c8; font-size: 10px; }
+#rw-galaxy-map .gm-panel table.gm-stats { width: 100%; margin: 4px 0 6px; border: none; background: none; font-size: 12px; border-collapse: collapse; }
+#rw-galaxy-map .gm-panel table.gm-stats th { text-align: left; font-weight: normal; opacity: 0.7; padding: 2px 6px 2px 0; white-space: nowrap; border: none; background: none; }
+#rw-galaxy-map .gm-panel table.gm-stats td { text-align: right; padding: 2px 0; border: none; }
+#rw-galaxy-map .gm-panel table.gm-stats tr { background: none; border: none; }

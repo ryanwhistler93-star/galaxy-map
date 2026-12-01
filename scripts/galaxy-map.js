@@ -556,6 +556,8 @@ class GalaxyMap {
   }
 
   destroy() {
+    clearTimeout(this._sysTimer);
+    if (this.sysView) { this.sysView.close(); this.sysView = null; }
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; this.writeSave(); }
     this.destroyed = true;
     clearTimeout(this._labelTimer);
@@ -581,7 +583,26 @@ class GalaxyMap {
     this.factionIdx = clamp(this.factionIdx, 0, Math.max(0, this.data.factions.length - 1));
     this.refreshTerritory();
     this.rebuild();
+    if (this.sysView) this.sysView.load();
   }
+
+  /** Open the star system map for a system node (with a short zoom-in first). */
+  openSystem(id, animate = true) {
+    const s = this.data.systems.find(x => x.id === id);
+    if (!s || (!this.isGM && s.hidden) || !this.renderer) return;
+    if (this.sysView?.sysId === id) return;
+    this.sysView?.close();
+    const go = () => {
+      if (this.destroyed) return;
+      this.select(null);
+      this.sysView = new SystemView(this, id);
+      this.sysView.open();
+    };
+    if (animate) { this.dive(s); clearTimeout(this._sysTimer); this._sysTimer = setTimeout(go, 750); }
+    else go();
+  }
+
+  closeSystem() { this.sysView?.close(); }
 
   /* ---------- saving ---------- */
 
@@ -924,6 +945,7 @@ class GalaxyMap {
   frame() {
     const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000), t = now / 1000;
     this.last = now;
+    if (this.sysView) { this.sysView.frame(dt, t); return; }
     const k = 1 - Math.exp(-dt * 7);
     if (this.viewLocked) Object.assign(this.goal, LOCKED_VIEW);
     else this.applyKeyMovement(dt);
@@ -1055,6 +1077,7 @@ class GalaxyMap {
   }
 
   onKey(e) {
+    if (this.sysView) return;
     if (e.key === "Alt") { this.showAll = true; e.preventDefault(); return; }
     if (this.isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
     if (MOVE_KEYS[e.code]) {                       // WASD: fly the camera (held keys are applied each frame)
@@ -1070,6 +1093,7 @@ class GalaxyMap {
   }
 
   onKeyUp(e) {
+    if (this.sysView) return;
     if (e.key === "Alt") { this.showAll = false; e.preventDefault(); return; }
     if (!MOVE_KEYS[e.code]) return;
     this.keys.delete(e.code);
@@ -1177,10 +1201,12 @@ class GalaxyMap {
     this.listen(window, "blur", () => { this.keys.clear(); this.showAll = false; });
     this.listen(cv, "wheel", e => this.onWheel(e), { passive: false });
     this.listen(cv, "dblclick", e => {
+      if (this.sysView) return;
       const it = this.pick(e.clientX, e.clientY);
       if (!it) return;
       // Double-click a point with a linked scene: GM takes the party there, players view it. Alt+double-click just flies.
       if (it.obj.sceneId && game.scenes.get(it.obj.sceneId) && !e.altKey) this.enterScene(it.obj, this.isGM);
+      else if (it.kind === "system" && !e.altKey) this.openSystem(it.obj.id);
       else this.flyTo(it.obj);
     });
     this.listen(cv, "dragover", e => e.preventDefault());
@@ -1199,6 +1225,7 @@ class GalaxyMap {
   }
 
   onDown(e) {
+    if (this.sysView) return;
     this.down = { x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, btn: e.button, moved: false };
     this.canvas.setPointerCapture(e.pointerId);
     if (e.button !== 0 || !this.isGM) return;
@@ -1227,6 +1254,7 @@ class GalaxyMap {
   }
 
   onMove(e) {
+    if (this.sysView) return;
     this._lastMouse = [e.clientX, e.clientY];
     this.updateBrushCursor(e.clientX, e.clientY);
     this.updateGhost(e.clientX, e.clientY);
@@ -1266,6 +1294,7 @@ class GalaxyMap {
   }
 
   onUp(e) {
+    if (this.sysView) return;
     const d = this.down; this.down = null;
     try { this.canvas.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     if (this.painting) { this.painting = false; this.save(); return; }
@@ -1281,6 +1310,7 @@ class GalaxyMap {
   }
 
   onWheel(e) {
+    if (this.sysView) return;
     e.preventDefault();
     if (this.viewLocked) return;
     const old = this.goal.dist;
@@ -1295,6 +1325,7 @@ class GalaxyMap {
   }
 
   async onClick(e) {
+    if (this.sysView) return;
     const it = this.pick(e.clientX, e.clientY);
     const gm = this.isGM;
     switch (gm ? this.mode : "navigate") {
@@ -1318,6 +1349,7 @@ class GalaxyMap {
   }
 
   async onDrop(e) {
+    if (this.sysView) return;
     e.preventDefault();
     if (!this.isGM) return;
     let data; try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
@@ -1719,6 +1751,7 @@ class GalaxyMap {
       }).join("") : `<p class="muted">No routes linked.</p>`;
     }
     h += `<div class="actions">
+      ${it.kind === "system" ? `<button type="button" data-action="system-view"><i class="fa-solid fa-sun"></i> View system</button>` : ""}
       <button type="button" data-action="fly"><i class="fa-solid fa-crosshairs"></i> Fly to</button>
       ${o.journal ? `<button type="button" data-action="journal"><i class="fa-solid fa-book-open"></i> Journal</button>` : ""}`;
     const linked = o.sceneId ? game.scenes.get(o.sceneId) : null;
@@ -1741,6 +1774,7 @@ class GalaxyMap {
     const it = this.selectedItem(); if (!it) return;
     switch (b.dataset.action) {
       case "close": return this.select(null);
+      case "system-view": return this.openSystem(it.obj.id);
       case "fly": return this.flyTo(it.obj);
       case "journal": return this.openJournal(it.obj.journal);
       case "scene-view": return this.enterScene(it.obj, false);
@@ -1764,6 +1798,845 @@ class GalaxyMap {
     if (!doc.testUserPermission(game.user, "OBSERVER")) return ui.notifications.warn("You don't have permission to view that journal.");
     if (doc.documentName === "JournalEntryPage") doc.parent.sheet.render(true, { pageId: doc.id });
     else doc.sheet.render(true);
+  }
+}
+
+/* -------------------------------------------- */
+/*  Star systems: generation                    */
+/* -------------------------------------------- */
+
+const STAR_CLASSES = {
+  O:  { label: "Blue giant (O)",              color: "#9bb0ff", mass: 30,  lum: 90000, radius: 9 },
+  B:  { label: "Blue-white star (B)",         color: "#aabfff", mass: 6,   lum: 800,   radius: 4 },
+  A:  { label: "White star (A)",              color: "#cad7ff", mass: 2,   lum: 20,    radius: 1.8 },
+  F:  { label: "Yellow-white star (F)",       color: "#f8f7ff", mass: 1.3, lum: 3,     radius: 1.3 },
+  G:  { label: "Yellow star (G)",             color: "#fff1d6", mass: 1,   lum: 1,     radius: 1 },
+  K:  { label: "Orange star (K)",             color: "#ffcc6f", mass: 0.7, lum: 0.3,   radius: 0.8 },
+  M:  { label: "Red dwarf (M)",               color: "#ff9a5c", mass: 0.3, lum: 0.03,  radius: 0.4 },
+  RG: { label: "Red giant",                   color: "#ff7a4a", mass: 1.2, lum: 400,   radius: 40 },
+  WD: { label: "White dwarf",                 color: "#e8f0ff", mass: 0.6, lum: 0.005, radius: 0.012 }
+};
+
+const PLANET_TYPES = {
+  lava:        { label: "Lava world",    colors: ["#2a0e06", "#ff5a1f", "#ffb347"], style: "cracks" },
+  barren:      { label: "Barren rock",   colors: ["#6d6a66", "#8c8780", "#4d4a46"], style: "craters" },
+  desert:      { label: "Desert world",  colors: ["#c9a06a", "#e0c08a", "#9c7448"], style: "blotch" },
+  terrestrial: { label: "Terrestrial",   colors: ["#2f6fb2", "#4f8f3f", "#b9a074"], style: "continents" },
+  ocean:       { label: "Ocean world",   colors: ["#1f4f9a", "#2f78c4", "#9fe0c8"], style: "ocean" },
+  garden:      { label: "Garden world",  colors: ["#2a6fb0", "#3f9a3a", "#86c860"], style: "continents" },
+  toxic:       { label: "Toxic world",   colors: ["#b8a23a", "#d8c860", "#8a7a2a"], style: "clouds" },
+  ice:         { label: "Ice world",     colors: ["#dfeefa", "#a9cbe8", "#ffffff"], style: "ice" },
+  dwarf:       { label: "Dwarf planet",  colors: ["#8d8a96", "#b0aab8", "#6a6672"], style: "craters" },
+  gas:         { label: "Gas giant",     colors: ["#c98f5a", "#e6c08f", "#9c6a45", "#f2dcb6"], style: "bands" },
+  icegiant:    { label: "Ice giant",     colors: ["#5fb7d9", "#8fd6ea", "#3f8fb5", "#c8f0f8"], style: "bands" },
+  belt:        { label: "Asteroid belt", colors: ["#8a8378", "#a59d90", "#6d675e"], style: "belt" }
+};
+const ROCKY = new Set(["lava", "barren", "desert", "terrestrial", "ocean", "garden", "toxic", "ice", "dwarf"]);
+const HABITABLE = new Set(["terrestrial", "ocean", "garden"]);
+const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII"];
+const FEATURES_HAB = ["Thriving colony", "Frontier colony", "Corporate colony", "Abandoned colony", "Agricultural settlement",
+  "Religious enclave", "Quarantined colony", "Fortified capital", "Pleasure resort", "Penal colony"];
+const FEATURES_OTHER = ["Mining outpost", "Pirate haven", "Ancient ruins", "Orbital shipyard", "Research station", "Derelict fleet",
+  "Refuelling depot", "Smuggler's cache", "Military listening post", "Trade station", "Prison facility", "Crashed starship",
+  "Salvage yard", "Hidden maw beacon", "Automated factory"];
+const ATMOSPHERES = ["None", "Trace", "Thin", "Breathable", "Dense", "Toxic", "Corrosive", "Hydrogen–helium", "Hydrogen–methane"];
+
+/** An id drawn from a seeded generator, so generated systems match on every client. */
+function seededId(rnd) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let i = 0; i < 10; i++) out += chars[Math.floor(rnd() * chars.length)];
+  return out;
+}
+
+/** Pick a star class that matches the galaxy node's colour and size. */
+function starClassFor(sys, rnd) {
+  const byColor = { "#9bb0ff": "B", "#cad7ff": "A", "#f8f7ff": "F", "#fff4ea": "G", "#ffe3b0": "G", "#ffcc6f": "K", "#ff9a5c": "M" };
+  const size = Number(sys.size) || 1;
+  if (rnd() < 0.03) return "WD";
+  let k = byColor[String(sys.color ?? "").toLowerCase()] ?? "G";
+  if (size >= 3) k = ["K", "M", "G"].includes(k) ? "RG" : (rnd() < 0.5 ? "O" : "B");
+  else if (size >= 2 && ["K", "M"].includes(k) && rnd() < 0.5) k = "RG";
+  return k;
+}
+
+function makeStar(cls, name, rnd) {
+  const base = STAR_CLASSES[cls] ?? STAR_CLASSES.G, v = 0.85 + rnd() * 0.3;
+  return {
+    name, cls, mass: +(base.mass * v).toFixed(2), lum: +(base.lum * v ** 3).toPrecision(3),
+    radius: +(base.radius * v).toPrecision(3), color: base.color
+  };
+}
+
+/** Habitable zone and frost line (AU) from luminosity. */
+function systemZones(star) {
+  const L = Math.max(1e-4, Number(star.lum) || 1);
+  return { hz: [Math.sqrt(L / 1.1), Math.sqrt(L / 0.53)], frost: 4.85 * Math.sqrt(L) };
+}
+
+/** Generate one planet / belt at orbit a (AU). */
+function makeBody(rnd, star, sysName, a, number, typeOverride) {
+  const R = (lo, hi) => lo + rnd() * (hi - lo), pick = arr => arr[Math.floor(rnd() * arr.length)];
+  const { hz: [hzIn, hzOut], frost } = systemZones(star);
+  const L = Math.max(1e-4, star.lum), M = Math.max(0.05, star.mass);
+  const teq = 278 * L ** 0.25 / Math.sqrt(a);
+  let type = typeOverride;
+  if (!type) {
+    if (a > frost) { const r = rnd(); type = r < 0.42 ? "gas" : r < 0.72 ? "icegiant" : r < 0.86 ? "dwarf" : "belt"; }
+    else if (a >= hzIn && a <= hzOut) type = pick(["terrestrial", "terrestrial", "ocean", "garden", "desert", "toxic", "barren"]);
+    else if (a < hzIn) type = rnd() < 0.06 ? "gas" : teq > 900 ? pick(["lava", "lava", "barren", "toxic"]) : pick(["barren", "desert", "toxic", "lava"]);
+    else type = pick(["barren", "ice", "desert", "ice", "belt", "dwarf"]);
+  }
+  const yearDays = 365.25 * Math.sqrt(a ** 3 / M);
+  const body = {
+    id: seededId(rnd), type, a: +a.toPrecision(3), angle0: rnd() * Math.PI * 2, seed: seededId(rnd),
+    name: type === "belt" ? `${sysName} Belt` : `${sysName} ${ROMAN[number] ?? number}`,
+    moons: [], rings: false, hidden: false, journal: "", notes: "", sceneId: "", feature: ""
+  };
+  if (type === "belt") {
+    Object.assign(body, { size: 0, gravity: "", atmosphere: "None", temp: Math.round(teq - 273), water: 0, day: "", year: Math.round(yearDays) });
+  } else {
+    const size = type === "gas" ? R(6, 13) : type === "icegiant" ? R(3, 5) : type === "dwarf" ? R(0.1, 0.35)
+      : HABITABLE.has(type) ? R(0.7, 1.6) : R(0.35, 1.8);
+    const gravity = type === "gas" ? R(1.0, 2.6) : type === "icegiant" ? R(0.9, 1.2) : type === "dwarf" ? size * 0.6 : size * R(0.75, 1.1);
+    const atmo = {
+      lava: pick(["Toxic", "Thin", "Corrosive"]), barren: pick(["None", "Trace"]), desert: pick(["Thin", "Thin", "Breathable"]),
+      terrestrial: pick(["Breathable", "Breathable", "Thin", "Dense"]), ocean: pick(["Breathable", "Dense"]), garden: "Breathable",
+      toxic: pick(["Toxic", "Corrosive", "Dense"]), ice: pick(["None", "Trace", "Thin"]), dwarf: pick(["None", "Trace"]),
+      gas: "Hydrogen–helium", icegiant: "Hydrogen–methane"
+    }[type];
+    const greenhouse = { Dense: R(20, 60), Toxic: R(60, 300), Corrosive: R(150, 450), Breathable: R(8, 30), Thin: R(0, 10) }[atmo] ?? 0;
+    const water = { ocean: R(85, 100), terrestrial: R(30, 80), garden: R(40, 70), desert: R(0, 8), ice: 0 }[type] ?? 0;
+    const moonCount = type === "gas" ? Math.floor(R(2, 13)) : type === "icegiant" ? Math.floor(R(1, 7))
+      : type === "dwarf" ? (rnd() < 0.3 ? 1 : 0) : Math.floor(R(0, 2.6));
+    Object.assign(body, {
+      size: +size.toFixed(2), gravity: +gravity.toFixed(2), atmosphere: atmo, temp: Math.round(teq - 273 + greenhouse),
+      water: Math.round(water), year: Math.round(yearDays),
+      day: ROCKY.has(type) && yearDays < 40 ? "Tidally locked" : `${Math.round(ROCKY.has(type) ? R(10, 60) : R(8, 18))} h`,
+      rings: type === "gas" ? rnd() < 0.35 : type === "icegiant" ? rnd() < 0.3 : rnd() < 0.03
+    });
+    for (let i = 0; i < moonCount; i++) body.moons.push(makeMoon(rnd, body, i));
+  }
+  const featureChance = HABITABLE.has(type) ? 0.6 : type === "belt" ? 0.4 : 0.22;
+  if (rnd() < featureChance) body.feature = pick(HABITABLE.has(type) ? FEATURES_HAB : FEATURES_OTHER);
+  return body;
+}
+
+function makeMoon(rnd, planet, i) {
+  const pick = arr => arr[Math.floor(rnd() * arr.length)];
+  const big = planet.type === "gas" || planet.type === "icegiant";
+  return {
+    id: seededId(rnd), name: `${planet.name} ${"abcdefghijklmnop"[i] ?? i + 1}`,
+    type: pick(["barren", "barren", "ice", "ice", "dwarf", "desert", "toxic", "lava"]),
+    size: +(big ? 0.05 + rnd() * 0.42 : 0.04 + rnd() * 0.25).toFixed(2), seed: seededId(rnd), angle0: rnd() * Math.PI * 2
+  };
+}
+
+/** Deterministic star system for a galaxy system node (same result on every client). */
+function generateStarSystem(sys, opts = {}) {
+  const seed = String(opts.seed ?? "");
+  const rnd = mulberry32(hashStr(`${sys.id}:${seed}`));
+  const R = (lo, hi) => lo + rnd() * (hi - lo);
+  const cls = STAR_CLASSES[opts.starClass] ? opts.starClass : starClassFor(sys, rnd);
+  const star = makeStar(cls, sys.name, rnd);
+  const companion = rnd() < 0.2 ? makeStar(["K", "M", "M", "WD"][Math.floor(rnd() * 4)], `${sys.name} B`, rnd) : null;
+  const L = Math.max(1e-4, star.lum);
+  let n = Number.isFinite(Number(opts.planets)) && opts.planets !== "" ? clamp(Math.round(Number(opts.planets)), 0, 16)
+    : cls === "WD" ? Math.floor(R(0, 4)) : cls === "RG" ? Math.floor(R(1, 7)) : cls === "M" ? Math.floor(R(1, 8)) : Math.floor(R(3, 11));
+  const bodies = [];
+  let a = R(0.25, 0.6) * Math.max(0.15, Math.sqrt(L)) * (cls === "RG" ? 1 : 0.6), num = 0;
+  for (let i = 0; i < n; i++) {
+    if (i) a *= R(1.4, 2.0);
+    const b = makeBody(rnd, star, sys.name, a, num + 1);
+    if (b.type !== "belt") num++;
+    bodies.push(b);
+  }
+  const belts = bodies.filter(b => b.type === "belt");
+  if (belts.length > 1) belts.forEach((b, i) => { b.name = `${sys.name} ${["Inner", "Middle", "Outer"][Math.round(i * 2 / (belts.length - 1))]} Belt`; });
+  return { version: 1, seed, star, companion, bodies, generated: true };
+}
+
+/** Fill in anything missing from stored system data. */
+function normalizeSystemData(d, sys) {
+  const out = foundry.utils.deepClone(d ?? {});
+  out.star ??= makeStar("G", sys.name, Math.random);
+  out.bodies = Array.isArray(out.bodies) ? out.bodies : [];
+  for (const b of out.bodies) {
+    b.id ||= uid(); b.seed ||= uid(); b.moons = Array.isArray(b.moons) ? b.moons : [];
+    b.angle0 = Number.isFinite(b.angle0) ? b.angle0 : Math.random() * Math.PI * 2;
+    b.a = Math.max(0.005, Number(b.a) || 1);
+    for (const m of b.moons) { m.id ||= uid(); m.seed ||= uid(); m.angle0 = Number.isFinite(m.angle0) ? m.angle0 : Math.random() * 6.28; }
+  }
+  out.bodies.sort((x, y) => x.a - y.a);
+  return out;
+}
+
+/** Procedural planet surface painted on a canvas. */
+function planetTexture(type, seed) {
+  const T = THREE, def = PLANET_TYPES[type] ?? PLANET_TYPES.barren, rnd = mulberry32(hashStr(seed));
+  const cv = document.createElement("canvas"); cv.width = 256; cv.height = 128;
+  const ctx = cv.getContext("2d"), [c0, c1, c2, c3] = def.colors;
+  ctx.fillStyle = c0; ctx.fillRect(0, 0, 256, 128);
+  const blobs = (color, n, rmin, rmax, alpha) => {
+    ctx.fillStyle = color;
+    for (let i = 0; i < n; i++) {
+      ctx.globalAlpha = alpha * (0.5 + rnd() * 0.5);
+      const x = rnd() * 256, y = 10 + rnd() * 108, rx = rmin + rnd() * (rmax - rmin), ry = rx * (0.4 + rnd() * 0.6), rot = rnd() * Math.PI;
+      for (const dx of [0, -256, 256]) { ctx.beginPath(); ctx.ellipse(x + dx, y, rx, ry, rot, 0, Math.PI * 2); ctx.fill(); }
+    }
+    ctx.globalAlpha = 1;
+  };
+  const caps = (color, h) => { ctx.fillStyle = color; ctx.globalAlpha = 0.85; ctx.fillRect(0, 0, 256, h); ctx.fillRect(0, 128 - h, 256, h); ctx.globalAlpha = 1; };
+  switch (def.style) {
+    case "bands": {
+      for (let y = 0; y < 128;) {
+        const h = 3 + rnd() * 11;
+        ctx.fillStyle = [c0, c1, c2, c3][Math.floor(rnd() * 4)]; ctx.globalAlpha = 0.55 + rnd() * 0.45;
+        ctx.fillRect(0, y, 256, h + 1); y += h;
+      }
+      ctx.globalAlpha = 1;
+      blobs(c3 ?? c1, 3, 4, 10, 0.8);
+      ctx.globalAlpha = 0.5; ctx.drawImage(cv, 3, 0); ctx.drawImage(cv, -3, 0); ctx.globalAlpha = 1;
+      break;
+    }
+    case "continents": blobs(c1, 16, 8, 34, 0.95); blobs(c2, 8, 5, 16, 0.8); blobs("#ffffff", 10, 6, 22, 0.25); caps("#f4f8ff", 7); break;
+    case "ocean": blobs(c1, 22, 8, 30, 0.6); blobs(c2, 6, 2, 6, 0.9); blobs("#ffffff", 12, 6, 24, 0.25); caps("#f4f8ff", 5); break;
+    case "craters": blobs(c1, 30, 4, 18, 0.5); blobs(c2, 45, 2, 6, 0.7); break;
+    case "blotch": blobs(c1, 25, 8, 30, 0.5); blobs(c2, 15, 5, 15, 0.5); caps("#f2ead8", 3); break;
+    case "clouds": blobs(c1, 30, 10, 40, 0.45); blobs(c2, 20, 8, 30, 0.35); break;
+    case "ice": blobs(c1, 15, 6, 20, 0.5); ctx.strokeStyle = c1; ctx.lineWidth = 1;
+      for (let i = 0; i < 25; i++) { ctx.beginPath(); ctx.moveTo(rnd() * 256, rnd() * 128); ctx.lineTo(rnd() * 256, rnd() * 128); ctx.stroke(); } break;
+    case "cracks": ctx.strokeStyle = c1; ctx.shadowColor = c2; ctx.shadowBlur = 6; ctx.lineWidth = 2;
+      for (let i = 0; i < 30; i++) {
+        ctx.beginPath(); let x = rnd() * 256, y = rnd() * 128; ctx.moveTo(x, y);
+        for (let k = 0; k < 5; k++) { x += (rnd() - 0.5) * 40; y += (rnd() - 0.5) * 20; ctx.lineTo(x, y); }
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0; blobs(c2, 10, 2, 6, 0.9); break;
+  }
+  const tex = new T.CanvasTexture(cv);
+  tex.colorSpace = T.SRGBColorSpace;
+  return tex;
+}
+
+function glowTexture(color) {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+  const ctx = cv.getContext("2d"), g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64), [r, gg, b] = hexToRgb(color).map(c => Math.round(c * 255));
+  g.addColorStop(0, `rgba(${r},${gg},${b},1)`); g.addColorStop(0.2, `rgba(${r},${gg},${b},0.55)`); g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* -------------------------------------------- */
+/*  Star systems: 3D view                       */
+/* -------------------------------------------- */
+
+class SystemView {
+  constructor(map, sysId) {
+    this.map = map; this.sysId = sysId;
+    this.cam = { tx: 0, tz: 0, dist: 1400, yaw: 0, pitch: 40 };
+    this.goal = { ...this.cam };
+    this.simT = 0; this.paused = false; this.speed = 1; this.showHZ = true;
+    this.selected = null; this.hovered = null; this.follow = null;
+    this.keys = new Set(); this.editOpen = false; this._listeners = [];
+  }
+
+  get sys() { return this.map.data.systems.find(s => s.id === this.sysId); }
+  get isGM() { return this.map.isGM; }
+
+  open() {
+    const map = this.map;
+    this.root = document.createElement("div");
+    this.root.className = "gm-sys";
+    this.root.innerHTML = `<div class="gm-labels"></div><div class="gm-toolbar"></div><div class="gm-panel hidden"></div>`;
+    map.root.append(this.root);
+    map.root.classList.add("in-system");
+    this.labelsEl = this.root.querySelector(".gm-labels");
+    this.toolbarEl = this.root.querySelector(".gm-toolbar");
+    this.panelEl = this.root.querySelector(".gm-panel");
+    if (!this.load()) return;
+    this.bind();
+    this.resetView(true);
+  }
+
+  close() {
+    for (const [el, ev, fn, opt] of this._listeners) el.removeEventListener(ev, fn, opt);
+    this._listeners = [];
+    this.disposeScene();
+    this.root?.remove();
+    this.map.root.classList.remove("in-system");
+    if (this.map.camera.fov !== 55) { this.map.camera.fov = 55; this.map.camera.updateProjectionMatrix(); }
+    this.map.sysView = null;
+    const s = this.sys;
+    if (s) { Object.assign(this.map.cam, { tx: s.x, tz: s.z, dist: 120 }); Object.assign(this.map.goal, { tx: s.x, tz: s.z, dist: 300 }); }
+    this.map.renderToolbar();
+  }
+
+  /** (Re)read this system's data: the GM's saved version, or the deterministic default. */
+  load() {
+    const s = this.sys;
+    if (!s || (!this.isGM && s.hidden)) { this.close(); return false; }
+    this.data = s.system ? normalizeSystemData(s.system, s) : generateStarSystem(s);
+    if (this.data.star.name !== s.name && this.data.generated) this.data.star.name = s.name;
+    this.build();
+    this.renderToolbar();
+    this.renderPanel();
+    return true;
+  }
+
+  /** Save edits into the galaxy data (GM only). */
+  commit() {
+    if (!this.isGM) return;
+    const s = this.sys; if (!s) return;
+    this.data.generated = false;
+    s.system = foundry.utils.deepClone(this.data);
+    this.map.save();
+    this.build(); this.renderToolbar(); this.renderPanel();
+  }
+
+  orbitR(a) {
+    const a0 = this.a0;
+    return a >= a0 ? 70 + 85 * Math.log2(a / a0) : 70 * Math.max(0.35, a / a0);
+  }
+
+  disposeScene() {
+    this.scene?.traverse(o => { o.geometry?.dispose(); if (o.material) { o.material.map?.dispose(); o.material.dispose(); } });
+    this.scene = null;
+  }
+
+  build() {
+    const T = THREE, map = this.map, d = this.data, gm = this.isGM;
+    this.disposeScene();
+    const scene = this.scene = new T.Scene();
+    const visible = d.bodies.filter(b => gm || !b.hidden);
+    this.a0 = Math.min(...d.bodies.map(b => b.a), systemZones(d.star).hz[0]) || 1;
+    this.nodes = [];
+
+    // backdrop stars
+    const rnd = mulberry32(hashStr(this.sysId));
+    const far = [];
+    for (let i = 0; i < 1500; i++) {
+      const u = rnd() * 2 - 1, a = rnd() * Math.PI * 2, r = 15000, s = Math.sqrt(1 - u * u);
+      far.push({ x: Math.cos(a) * s * r, y: u * r, z: Math.sin(a) * s * r, color: [0.9, 0.92, 1], size: 1, alpha: 0.3 + rnd() * 0.6 });
+    }
+    scene.add(map.makePoints(far, { scale: 1, min: 1, max: 2 }));
+    scene.add(new T.AmbientLight(0xffffff, 0.14));
+    const light = new T.PointLight(0xffffff, 2.6, 0, 0); scene.add(light);
+
+    // star(s)
+    const addStar = (star, kind, r) => {
+      const size = clamp(10 + 7 * Math.log10(1 + star.radius * 3), 6, 34);
+      const g = new T.Group();
+      g.add(new T.Mesh(new T.SphereGeometry(size, 32, 16), new T.MeshBasicMaterial({ color: star.color })));
+      const glow = new T.Sprite(new T.SpriteMaterial({ map: glowTexture(star.color), blending: T.AdditiveBlending, depthWrite: false, transparent: true }));
+      glow.scale.setScalar(size * 6); g.add(glow);
+      scene.add(g);
+      this.nodes.push({ kind, obj: star, group: g, r, size, omega: kind === "companion" ? 0.15 : 0, angle0: 0, pos: new T.Vector3() });
+      return size;
+    };
+    const starSize = addStar(d.star, "star", 0);
+    if (d.companion) addStar(d.companion, "companion", starSize * 2.6 + 14);
+
+    // habitable zone
+    const [hzIn, hzOut] = systemZones(d.star).hz;
+    const hzGeo = new T.RingGeometry(Math.max(starSize + 4, this.orbitR(hzIn)), Math.max(starSize + 8, this.orbitR(hzOut)), 128);
+    hzGeo.rotateX(-Math.PI / 2);
+    this.hzMesh = new T.Mesh(hzGeo, new T.MeshBasicMaterial({ color: 0x3fbf6a, transparent: true, opacity: 0.09, depthWrite: false, side: T.DoubleSide }));
+    this.hzMesh.position.y = -0.5;
+    scene.add(this.hzMesh);
+
+    // planets, belts, moons
+    for (const b of visible) {
+      const r = this.orbitR(b.a), years = Math.max(0.001, (Number(b.year) || 365) / 365.25);
+      const omega = clamp(0.22 / years ** 0.35, 0.01, 0.7);
+      const orbitPts = [];
+      for (let i = 0; i <= 128; i++) { const t = i / 128 * Math.PI * 2; orbitPts.push(Math.cos(t) * r, 0, Math.sin(t) * r); }
+      const og = new T.BufferGeometry(); og.setAttribute("position", new T.Float32BufferAttribute(orbitPts, 3));
+      const orbit = new T.Line(og, new T.LineBasicMaterial({ color: b.type === "belt" ? 0x6d675e : 0x3a6a96, transparent: true, opacity: b.hidden ? 0.2 : 0.45, depthWrite: false }));
+      scene.add(orbit);
+
+      if (b.type === "belt") {
+        const pts = [], br = mulberry32(hashStr(b.seed));
+        for (let i = 0; i < 900; i++) {
+          const t = br() * Math.PI * 2, rr = r + (br() - 0.5) * 22;
+          pts.push({ x: Math.cos(t) * rr, y: (br() - 0.5) * 4, z: Math.sin(t) * rr, color: hexToRgb(PLANET_TYPES.belt.colors[Math.floor(br() * 3)]), size: 1.2 + br() * 1.5, alpha: 0.7 });
+        }
+        const g = new T.Group(), rocks = map.makePoints(pts, { scale: 400, min: 1, max: 4 });
+        rocks.material.blending = T.NormalBlending;
+        g.add(rocks);
+        scene.add(g);
+        this.nodes.push({ kind: "belt", obj: b, group: g, r, size: 6, omega: omega * 0.3, angle0: -Math.PI / 4, pos: new T.Vector3(), orbit, spin: true });
+        continue;
+      }
+      const size = 2.5 + 2.6 * Math.sqrt(Math.max(0.05, Number(b.size) || 1));
+      const g = new T.Group();
+      const mesh = new T.Mesh(new T.SphereGeometry(size, 32, 16), new T.MeshStandardMaterial({ map: planetTexture(b.type, b.seed), roughness: 1, metalness: 0, transparent: !!b.hidden, opacity: b.hidden ? 0.45 : 1 }));
+      mesh.rotation.z = (mulberry32(hashStr(b.seed + "tilt"))() - 0.5) * 0.6;
+      g.add(mesh);
+      if (b.rings) {
+        const rg = new T.RingGeometry(size * 1.35, size * 2.25, 64); rg.rotateX(-Math.PI / 2);
+        const ring = new T.Mesh(rg, new T.MeshBasicMaterial({ color: PLANET_TYPES[b.type]?.colors[1] ?? "#d8c8a8", transparent: true, opacity: 0.45, side: T.DoubleSide, depthWrite: false }));
+        ring.rotation.z = mesh.rotation.z; ring.rotation.x = 0.35;
+        g.add(ring);
+      }
+      scene.add(g);
+      const node = { kind: "planet", obj: b, group: g, mesh, r, size, omega, angle0: b.angle0, pos: new T.Vector3(), orbit };
+      this.nodes.push(node);
+      const moonCount = (b.moons ?? []).length, moonSpan = Math.min(moonCount * 3, 26);
+      (b.moons ?? []).forEach((m, i) => {
+        const ms = 0.5 + 1.4 * Math.sqrt(Math.max(0.02, Number(m.size) || 0.2));
+        const mm = new T.Mesh(new T.SphereGeometry(ms, 16, 8), new T.MeshStandardMaterial({ map: planetTexture(m.type, m.seed), roughness: 1 }));
+        scene.add(mm);
+        const mr = size * 1.5 + 3 + (moonCount > 1 ? i / (moonCount - 1) : 0) * moonSpan;
+        this.nodes.push({ kind: "moon", obj: m, parent: node, group: mm, r: mr, size: ms, omega: 1.4 / Math.sqrt(1 + i), angle0: m.angle0, pos: new T.Vector3() });
+      });
+    }
+    this.extent = Math.max(200, ...this.nodes.map(n => n.kind === "moon" ? 0 : n.r + 40));
+
+    // selection ring
+    this.selRing = map.makePoints([{ x: 0, y: 0, z: 0, color: [1, 1, 1], size: 1 }], { scale: 1, min: 34, max: 34, ring: true });
+    this.selRing.visible = false; scene.add(this.selRing);
+
+    // labels
+    this.labelsEl.innerHTML = "";
+    for (const n of this.nodes) {
+      const el = document.createElement("div");
+      el.className = `gm-label sys-${n.kind}${n.obj.hidden ? " is-hidden" : ""}`;
+      el.textContent = n.obj.name;
+      el.style.display = "none";
+      this.labelsEl.append(el); n.el = el;
+    }
+    if (this.selected) this.selected = this.nodes.find(n => n.obj.id && n.obj.id === this.selected.obj.id) ?? (this.selected.kind === "star" ? this.nodes[0] : null);
+    if (this.follow) this.follow = this.nodes.find(n => n.obj.id && n.obj.id === this.follow.obj.id) ?? null;
+  }
+
+  resetView(instant = false) {
+    Object.assign(this.goal, { tx: 0, tz: 0, dist: this.extent * 1.9, pitch: 40 });
+    this.follow = null;
+    if (instant) Object.assign(this.cam, this.goal, { dist: this.extent * 2.6 });
+  }
+
+  /* ---------- per frame ---------- */
+
+  frame(dt, t) {
+    const map = this.map, cam = this.cam, goal = this.goal;
+    if (!this.paused) this.simT += dt * this.speed;
+    // positions
+    for (const n of this.nodes) {
+      if (n.kind === "star") { n.pos.set(0, 0, 0); continue; }
+      const ang = n.angle0 + n.omega * this.simT;
+      const cx = n.parent ? n.parent.pos.x : 0, cz = n.parent ? n.parent.pos.z : 0;
+      if (n.kind === "belt") { n.group.rotation.y = -n.omega * this.simT; n.pos.set(Math.cos(-Math.PI / 4) * n.r, 0, Math.sin(-Math.PI / 4) * n.r); continue; }
+      n.pos.set(cx + Math.cos(ang) * n.r, 0, cz + Math.sin(ang) * n.r);
+      n.group.position.copy(n.pos);
+      if (n.mesh) n.mesh.rotation.y += dt * 0.3 * (this.paused ? 0 : 1);
+    }
+    // keyboard movement
+    if (this.keys.size) {
+      let f = 0, r = 0;
+      for (const k of this.keys) { f += MOVE_KEYS[k][0]; r += MOVE_KEYS[k][1]; }
+      if (f || r) {
+        this.follow = null;
+        const len = Math.hypot(f, r), sp = cam.dist * (this.fastMove ? 2.4 : 0.9) * dt / len, sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw);
+        goal.tx = cam.tx += (-sy * f + cy * r) * sp; goal.tz = cam.tz += (-cy * f - sy * r) * sp;
+      }
+    }
+    if (this.follow) { goal.tx = this.follow.pos.x; goal.tz = this.follow.pos.z; }
+    const k = 1 - Math.exp(-dt * 7);
+    for (const key of ["tx", "tz", "dist", "yaw", "pitch"]) cam[key] += (goal[key] - cam[key]) * k;
+    if (this.follow) { cam.tx += (goal.tx - cam.tx) * 0.5; cam.tz += (goal.tz - cam.tz) * 0.5; }
+    this.applyCamera();
+
+    let fov = 55;
+    if (map.warpStart >= 0) { const p = (performance.now() - map.warpStart) / 1400; if (p >= 1) map.warpStart = -1; else fov = 55 + 40 * Math.sin(Math.PI * p); }
+    if (map.camera.fov !== fov) { map.camera.fov = fov; map.camera.updateProjectionMatrix(); }
+
+    this.hzMesh.visible = this.showHZ;
+    for (const n of this.nodes) if (n.orbit) n.orbit.material.opacity = (n === this.selected || n === this.hovered ? 0.95 : n.obj.hidden ? 0.2 : 0.45);
+    const sel = this.selected;
+    this.selRing.visible = !!sel;
+    if (sel) this.selRing.position.copy(sel.pos);
+    this.updateLabels();
+    map.renderer.render(this.scene, map.camera);
+  }
+
+  applyCamera() {
+    const c = this.cam, cam = this.map.camera, ext = this.extent;
+    const td = smooth(ext * 1.3, ext * 2.4, c.dist);
+    const pitch = THREE.MathUtils.degToRad(lerp(c.pitch, c.pitch < 0 ? -89.4 : 89.4, td)), cp = Math.cos(pitch);
+    cam.position.set(c.tx + Math.sin(c.yaw) * cp * c.dist, Math.sin(pitch) * c.dist, c.tz + Math.cos(c.yaw) * cp * c.dist);
+    cam.lookAt(c.tx, 0, c.tz);
+    cam.updateMatrixWorld();
+  }
+
+  updateLabels() {
+    const w = window.innerWidth, h = window.innerHeight, v = this.map.tmpV;
+    for (const n of this.nodes) {
+      const showMoon = n.kind !== "moon" || n === this.hovered || n === this.selected || n.parent === this.selected || n.parent === this.follow;
+      v.copy(n.pos).project(this.map.camera);
+      if (!showMoon || v.z > 1 || v.z < -1) { n.el.style.display = "none"; continue; }
+      n.el.style.display = "";
+      n.el.style.transform = `translate(${(v.x + 1) / 2 * w + 10 + this.screenR(n)}px, ${(1 - v.y) / 2 * h - 9}px)`;
+      n.el.classList.toggle("focus", n === this.hovered || n === this.selected);
+    }
+  }
+
+  pick(x, y, radius = 18) {
+    const w = window.innerWidth, h = window.innerHeight, v = this.map.tmpV;
+    let best = null, bd = Infinity;
+    for (const n of this.nodes) {
+      if (n.kind === "moon" && !(n.parent === this.selected || n.parent === this.follow || this.cam.dist < 260)) continue;
+      v.copy(n.pos).project(this.map.camera);
+      if (v.z > 1 || v.z < -1) continue;
+      const d = Math.hypot((v.x + 1) / 2 * w - x, (1 - v.y) / 2 * h - y);
+      const reach = radius + this.screenR(n);
+      if (d < reach && d < bd) { bd = d; best = n; }
+    }
+    return best;
+  }
+
+  /* ---------- input ---------- */
+
+  listen(el, ev, fn, opt) { el.addEventListener(ev, fn, opt); this._listeners.push([el, ev, fn, opt]); }
+
+  /** Approximate on-screen radius of a node, in pixels (for picking and label offsets). */
+  screenR(n) {
+    const cam = this.map.camera, dist = cam.position.distanceTo(n.pos);
+    return Math.min(60, n.size / Math.max(1, dist) * window.innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))));
+  }
+
+  bind() {
+    const cv = this.map.canvas;
+    this.listen(cv, "pointerdown", e => this.onDown(e));
+    this.listen(cv, "pointermove", e => this.onMove(e));
+    this.listen(cv, "pointerup", e => this.onUp(e));
+    this.listen(cv, "wheel", e => this.onWheel(e), { passive: false });
+    this.listen(cv, "dblclick", e => this.onDbl(e));
+    this.listen(cv, "drop", e => this.onDrop(e));
+    this.listen(window, "keydown", e => this.onKey(e), true);
+    this.listen(window, "keyup", e => { if (MOVE_KEYS[e.code]) { this.keys.delete(e.code); this.fastMove = e.shiftKey; e.stopImmediatePropagation(); } }, true);
+    this.listen(window, "blur", () => this.keys.clear());
+    this.listen(this.toolbarEl, "click", e => this.onToolbar(e));
+    this.listen(this.panelEl, "click", e => this.onPanel(e));
+  }
+
+  onDown(e) {
+    this.down = { x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, btn: e.button, moved: false };
+    this.map.canvas.setPointerCapture(e.pointerId);
+  }
+
+  onMove(e) {
+    const d = this.down;
+    if (!d) {
+      this.hovered = this.pick(e.clientX, e.clientY);
+      this.map.canvas.style.cursor = this.hovered ? "pointer" : "grab";
+      return;
+    }
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) d.moved = true;
+    const dx = e.clientX - d.lastX, dy = e.clientY - d.lastY;
+    if (d.btn === 2) {
+      this.goal.yaw -= dx * 0.006;
+      this.goal.pitch = clamp(this.goal.pitch + dy * 0.25, -85, 85);
+    } else if (d.moved) {
+      this.follow = null;
+      const cam = this.map.camera, wpp = 2 * this.cam.dist * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) / window.innerHeight;
+      const sy = Math.sin(this.cam.yaw), cy = Math.cos(this.cam.yaw), below = cam.position.y < 0 ? -1 : 1, lim = this.extent * 1.5;
+      this.goal.tx = this.cam.tx = clamp(this.cam.tx + (-cy * dx - sy * dy * below) * wpp, -lim, lim);
+      this.goal.tz = this.cam.tz = clamp(this.cam.tz + (sy * dx - cy * dy * below) * wpp, -lim, lim);
+      this.map.canvas.style.cursor = "grabbing";
+    }
+    d.lastX = e.clientX; d.lastY = e.clientY;
+  }
+
+  onUp(e) {
+    const d = this.down; this.down = null;
+    try { this.map.canvas.releasePointerCapture(e.pointerId); } catch { /* released */ }
+    if (d && !d.moved && d.btn === 0) this.select(this.pick(e.clientX, e.clientY));
+  }
+
+  onWheel(e) {
+    e.preventDefault();
+    this.goal.dist = clamp(this.goal.dist * Math.exp(e.deltaY * 0.0012), 12, this.extent * 3.2);
+  }
+
+  onDbl(e) {
+    const n = this.pick(e.clientX, e.clientY);
+    if (!n) return;
+    this.select(n);
+    this.focusOn(n);
+  }
+
+  focusOn(n) {
+    this.follow = n.kind === "star" || n.kind === "belt" ? null : n;
+    if (n.kind === "belt") { this.goal.tx = n.pos.x; this.goal.tz = n.pos.z; this.goal.dist = Math.min(this.goal.dist, 220); return; }
+    if (n.kind === "star") { this.goal.tx = 0; this.goal.tz = 0; }
+    this.goal.dist = n.kind === "star" ? Math.min(this.goal.dist, n.size * 12) : Math.max(18, n.size * (n.kind === "planet" && n.obj.moons?.length ? 16 : 9));
+  }
+
+  async onDrop(e) {
+    e.preventDefault();
+    if (!this.isGM) return;
+    let data; try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
+    const n = this.pick(e.clientX, e.clientY, 30);
+    if (!n || !["planet", "belt"].includes(n.kind) || !data?.uuid) return;
+    if (data.type === "Scene") { const s = await fromUuid(data.uuid); if (s) n.obj.sceneId = s.id; }
+    else if (["JournalEntry", "JournalEntryPage"].includes(data.type)) n.obj.journal = data.uuid;
+    else return;
+    ui.notifications.info(`Linked ${data.type === "Scene" ? "scene" : "journal"} to ${n.obj.name}.`);
+    this.commit();
+  }
+
+  onKey(e) {
+    if (this.map.isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (MOVE_KEYS[e.code]) { e.preventDefault(); e.stopImmediatePropagation(); this.keys.add(e.code); this.fastMove = e.shiftKey; }
+  }
+
+  select(n) {
+    this.selected = n ?? null;
+    this.renderPanel();
+  }
+
+  /* ---------- toolbar & panels ---------- */
+
+  renderToolbar() {
+    const gm = this.isGM, d = this.data, s = this.sys;
+    const act = (a, icon, label, cls = "") => `<button type="button" data-act="${a}" class="${cls}" data-tooltip="${label}"><i class="fa-solid ${icon}"></i><span>${label}</span></button>`;
+    const planets = d.bodies.filter(b => b.type !== "belt" && (gm || !b.hidden)).length;
+    let h = `<div class="gm-row">` + act("back", "fa-arrow-left", "Galaxy") + `<span class="sep"></span>`
+      + act("pause", this.paused ? "fa-play" : "fa-pause", this.paused ? "Play" : "Pause")
+      + act("speed", "fa-forward", `Speed ×${this.speed}`)
+      + act("hz", "fa-seedling", "Habitable zone", this.showHZ ? "active" : "")
+      + act("reset", "fa-expand", "Whole system");
+    if (gm) h += act("sync", "fa-eye", "Show players") + `<span class="sep"></span>` + act("edit", this.editOpen ? "fa-xmark" : "fa-pen-ruler", this.editOpen ? "Close editor" : "Edit system", this.editOpen ? "active" : "");
+    h += `</div>`;
+    if (gm && this.editOpen) {
+      h += `<div class="gm-row gm-edit">` + act("add-planet", "fa-earth-europe", "Add planet") + act("add-belt", "fa-circle-dot", "Add belt")
+        + act("edit-star", "fa-sun", "Edit star") + act("regen", "fa-dice", "Regenerate")
+        + (s?.system ? act("reset-gen", "fa-rotate-left", "Reset to default") : "") + `</div>`;
+    }
+    h += `<div class="gm-hint"><b>${esc(s?.name ?? d.star.name)}</b> · ${esc(STAR_CLASSES[d.star.cls]?.label ?? d.star.cls)}${d.companion ? " + companion" : ""} · ${planets} planet${planets === 1 ? "" : "s"}`
+      + ` · Click a body for details, double-click to follow it · WASD or drag to move · Right-drag to rotate</div>`;
+    this.toolbarEl.innerHTML = h;
+  }
+
+  async onToolbar(e) {
+    const b = e.target.closest("button"); if (!b) return;
+    switch (b.dataset.act) {
+      case "back": return this.map.closeSystem();
+      case "pause": this.paused = !this.paused; return this.renderToolbar();
+      case "speed": this.speed = { 0.25: 1, 1: 4, 4: 16, 16: 0.25 }[this.speed] ?? 1; return this.renderToolbar();
+      case "hz": this.showHZ = !this.showHZ; return this.renderToolbar();
+      case "reset": return this.resetView();
+      case "sync":
+        game.socket.emit(SOCKET, { type: "system", sceneId: this.map.scene.id, systemId: this.sysId });
+        return ui.notifications.info("Sent this system to players on the galaxy map.");
+      case "edit": this.editOpen = !this.editOpen; return this.renderToolbar();
+      case "add-planet": return this.addBody(false);
+      case "add-belt": return this.addBody(true);
+      case "edit-star": return this.editStar();
+      case "regen": return this.regenerate();
+      case "reset-gen": {
+        const ok = await confirmDialog("Reset System", `<p>Throw away all edits to <b>${esc(this.sys.name)}</b> and go back to its default generated layout?</p>`);
+        if (!ok) return;
+        delete this.sys.system; this.map.save(); this.selected = null; return this.load();
+      }
+    }
+  }
+
+  fmt(n, digits = 2) { return Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined, { maximumFractionDigits: digits }) : esc(n ?? ""); }
+
+  renderPanel() {
+    const n = this.selected, gm = this.isGM;
+    if (!n) { this.panelEl.classList.add("hidden"); this.panelEl.innerHTML = ""; return; }
+    const o = n.obj, s = this.sys, rows = [];
+    const row = (k, v) => { if (v !== "" && v !== undefined && v !== null) rows.push(`<tr><th>${k}</th><td>${v}</td></tr>`); };
+    let kind, notes = o.notes, journal = o.journal, sceneId = o.sceneId, actions = "";
+    if (n.kind === "star" || n.kind === "companion") {
+      kind = n.kind === "star" ? "Star" : "Companion star";
+      const z = systemZones(o);
+      row("Class", esc(STAR_CLASSES[o.cls]?.label ?? o.cls));
+      row("Mass", `${this.fmt(o.mass)} × Sun`); row("Luminosity", `${this.fmt(o.lum, 4)} × Sun`); row("Radius", `${this.fmt(o.radius, 3)} × Sun`);
+      if (n.kind === "star") {
+        row("Habitable zone", `${this.fmt(z.hz[0])}–${this.fmt(z.hz[1])} AU`);
+        row("Planets", this.data.bodies.filter(b => b.type !== "belt" && (gm || !b.hidden)).length);
+        notes = s?.notes; journal = s?.journal; sceneId = s?.sceneId;
+        const fac = this.map.factionAt(s.x, s.z);
+        row("Controlled by", `<b style="color:${esc(fac?.color ?? "#9aa")}">${esc(fac?.name ?? "Unclaimed")}</b>`);
+      }
+      if (gm) actions += `<button type="button" data-action="edit-star"><i class="fa-solid fa-pen"></i> Edit</button>`;
+    } else if (n.kind === "moon") {
+      kind = "Moon";
+      row("Type", esc(PLANET_TYPES[o.type]?.label ?? o.type));
+      row("Diameter", `${this.fmt(Math.round(o.size * 12742), 0)} km`);
+      row("Orbits", esc(n.parent.obj.name));
+    } else {
+      kind = n.kind === "belt" ? "Asteroid belt" : esc(PLANET_TYPES[o.type]?.label ?? o.type);
+      row("Orbit", `${this.fmt(o.a, 3)} AU`);
+      row("Year", `${this.fmt(o.year, 0)} days`);
+      if (n.kind === "planet") {
+        row("Day", esc(o.day));
+        row("Diameter", `${this.fmt(Math.round(o.size * 12742), 0)} km`);
+        row("Gravity", `${this.fmt(o.gravity)} g`);
+        row("Atmosphere", esc(o.atmosphere));
+      }
+      row("Temperature", `${this.fmt(o.temp, 0)} °C`);
+      if (n.kind === "planet") {
+        if (o.water) row("Surface water", `${o.water}%`);
+        row("Moons", o.moons?.length ? `${o.moons.length}` : "None");
+        if (o.rings) row("Rings", "Yes");
+      }
+      if (o.feature) row("Of note", `<b>${esc(o.feature)}</b>`);
+      if (gm) actions += `<button type="button" data-action="edit"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button type="button" data-action="toggle-hidden"><i class="fa-solid ${o.hidden ? "fa-eye" : "fa-eye-slash"}"></i> ${o.hidden ? "Reveal" : "Hide"}</button>
+        <button type="button" data-action="delete" class="danger"><i class="fa-solid fa-trash"></i> Delete</button>`;
+    }
+    const linked = sceneId ? game.scenes.get(sceneId) : null;
+    let h = `<header><div><span class="kind">${kind}</span><h3>${esc(o.name)}</h3></div><a class="close" data-action="close"><i class="fa-solid fa-xmark"></i></a></header>`;
+    if (o.hidden) h += `<div class="badge">Hidden from players</div>`;
+    h += `<table class="gm-stats">${rows.join("")}</table>`;
+    if (notes) h += `<p class="notes">${esc(notes)}</p>`;
+    h += `<div class="actions">`;
+    if (n.kind !== "belt") h += `<button type="button" data-action="follow"><i class="fa-solid fa-crosshairs"></i> ${n.kind === "star" ? "Centre" : "Follow"}</button>`;
+    if (journal) h += `<button type="button" data-action="journal"><i class="fa-solid fa-book-open"></i> Journal</button>`;
+    if (linked && (gm || linked.testUserPermission(game.user, "LIMITED"))) h += `<button type="button" data-action="scene-view"><i class="fa-solid fa-arrow-down-to-bracket"></i> Enter</button>`;
+    if (linked && gm) h += `<button type="button" data-action="scene-activate"><i class="fa-solid fa-users"></i> Take party there</button>`;
+    h += actions + `</div>`;
+    this.panelEl.innerHTML = h;
+    this.panelEl.classList.remove("hidden");
+    this._panelLinks = { journal, sceneId };
+  }
+
+  async onPanel(e) {
+    const b = e.target.closest("[data-action]"); if (!b) return;
+    const n = this.selected; if (!n) return;
+    switch (b.dataset.action) {
+      case "close": return this.select(null);
+      case "follow": return this.focusOn(n);
+      case "journal": return this.map.openJournal(this._panelLinks.journal);
+      case "scene-view": return this.enterScene(this._panelLinks.sceneId, false);
+      case "scene-activate": return this.enterScene(this._panelLinks.sceneId, true);
+      case "edit-star": return this.editStar(n.kind === "companion");
+      case "edit": return this.editBody(n.obj);
+      case "toggle-hidden": n.obj.hidden = !n.obj.hidden; return this.commit();
+      case "delete": {
+        const ok = await confirmDialog("Delete", `<p>Delete <b>${esc(n.obj.name)}</b> from this system?</p>`);
+        if (!ok) return;
+        this.data.bodies = this.data.bodies.filter(x => x.id !== n.obj.id);
+        this.selected = null; return this.commit();
+      }
+    }
+  }
+
+  enterScene(sceneId, everyone) {
+    const target = game.scenes.get(sceneId);
+    if (!target) return ui.notifications.warn("The linked scene no longer exists.");
+    if (!this.isGM && !target.testUserPermission(game.user, "LIMITED")) return ui.notifications.warn("You can't view that scene yet.");
+    if (this.selected?.pos) { this.goal.tx = this.selected.pos.x; this.goal.tz = this.selected.pos.z; this.goal.dist = 15; }
+    this.map.warpStart = performance.now();
+    const f = this.map.flashEl; f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
+    setTimeout(() => (everyone && this.isGM ? target.activate() : target.view()), 950);
+  }
+
+  /* ---------- GM editing ---------- */
+
+  bodyForm(b) {
+    const types = Object.entries(PLANET_TYPES).filter(([k]) => k !== "belt");
+    const scenes = game.scenes.filter(s => s.id !== this.map.scene.id).sort((x, y) => x.name.localeCompare(y.name));
+    const isBelt = b.type === "belt";
+    return `
+      <div class="form-group"><label>Name</label><input type="text" name="name" value="${esc(b.name)}" autofocus></div>
+      ${isBelt ? "" : `<div class="form-group"><label>Type</label><select name="type">${types.map(([k, t]) => `<option value="${k}" ${b.type === k ? "selected" : ""}>${t.label}</option>`).join("")}</select></div>`}
+      <div class="form-group"><label>Orbit (AU)</label><input type="number" name="a" value="${b.a}" step="any" min="0.005"></div>
+      ${isBelt ? "" : `
+      <div class="form-group"><label>Size (× Earth)</label><input type="number" name="size" value="${b.size}" step="any" min="0.02"></div>
+      <div class="form-group"><label>Gravity (g)</label><input type="number" name="gravity" value="${b.gravity}" step="any" min="0"></div>
+      <div class="form-group"><label>Atmosphere</label><input type="text" name="atmosphere" value="${esc(b.atmosphere)}" list="gm-atmo"><datalist id="gm-atmo">${ATMOSPHERES.map(a => `<option value="${a}">`).join("")}</datalist></div>
+      <div class="form-group"><label>Day length</label><input type="text" name="day" value="${esc(b.day)}"></div>
+      <div class="form-group"><label>Surface water (%)</label><input type="number" name="water" value="${b.water ?? 0}" min="0" max="100"></div>
+      <div class="form-group"><label>Moons</label><input type="number" name="moons" value="${b.moons?.length ?? 0}" min="0" max="20"></div>
+      <div class="form-group"><label>Rings</label><input type="checkbox" name="rings" ${b.rings ? "checked" : ""}></div>`}
+      <div class="form-group"><label>Average temperature (°C)</label><input type="number" name="temp" value="${b.temp ?? 0}"></div>
+      <div class="form-group"><label>Of note</label><input type="text" name="feature" value="${esc(b.feature)}" placeholder="e.g. Pirate haven, Ancient ruins" list="gm-feat"><datalist id="gm-feat">${[...FEATURES_HAB, ...FEATURES_OTHER].map(a => `<option value="${esc(a)}">`).join("")}</datalist></div>
+      <div class="form-group"><label>Linked scene</label><select name="sceneId"><option value="">None</option>${scenes.map(s => `<option value="${s.id}" ${b.sceneId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+      <div class="form-group"><label>Journal UUID</label><input type="text" name="journal" value="${esc(b.journal)}" placeholder="Or drag a journal onto the planet"></div>
+      <div class="form-group"><label>Hidden from players</label><input type="checkbox" name="hidden" ${b.hidden ? "checked" : ""}></div>
+      <div class="form-group stacked"><label>Notes (shown to players)</label><textarea name="notes" rows="3">${esc(b.notes)}</textarea></div>`;
+  }
+
+  applyBodyForm(b, f) {
+    const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" ? Number(v) : d);
+    b.name = f.name?.trim() || b.name;
+    const oldType = b.type;
+    if (f.type) b.type = f.type;
+    if (b.type !== oldType) b.seed = uid();
+    b.a = Math.max(0.005, num(f.a, b.a));
+    if (b.type !== "belt") {
+      b.size = Math.max(0.02, num(f.size, b.size)); b.gravity = num(f.gravity, b.gravity);
+      b.atmosphere = f.atmosphere ?? b.atmosphere; b.day = f.day ?? b.day; b.water = clamp(num(f.water, 0), 0, 100);
+      b.rings = !!f.rings;
+      const want = clamp(Math.round(num(f.moons, b.moons.length)), 0, 20), rnd = Math.random;
+      if (want < b.moons.length) b.moons = b.moons.slice(0, want);
+      while (b.moons.length < want) b.moons.push(makeMoon(rnd, b, b.moons.length));
+      b.moons.forEach((m, i) => { if (m.name.startsWith(b.name) || /^.+ [a-p]$/.test(m.name)) m.name = `${b.name} ${"abcdefghijklmnop"[i] ?? i + 1}`; });
+    }
+    b.temp = Math.round(num(f.temp, b.temp));
+    b.feature = (f.feature ?? "").trim(); b.sceneId = f.sceneId ?? ""; b.journal = (f.journal ?? "").trim();
+    b.hidden = !!f.hidden; b.notes = f.notes ?? "";
+    const pd = 365.25 * Math.sqrt(b.a ** 3 / Math.max(0.05, this.data.star.mass));
+    b.year = Math.round(pd);
+  }
+
+  async editBody(b) {
+    const f = await formDialog(`Edit ${b.name}`, this.bodyForm(b));
+    if (!f) return;
+    this.applyBodyForm(b, f);
+    this.data.bodies.sort((x, y) => x.a - y.a);
+    this.commit();
+  }
+
+  async addBody(isBelt) {
+    const d = this.data, rnd = Math.random;
+    const last = d.bodies.at(-1)?.a ?? systemZones(d.star).hz[0];
+    const num = d.bodies.filter(b => b.type !== "belt").length + 1;
+    const b = makeBody(rnd, d.star, this.sys.name, d.bodies.length ? last * 1.6 : last, num, isBelt ? "belt" : undefined);
+    const f = await formDialog(isBelt ? "New Asteroid Belt" : "New Planet", this.bodyForm(b), "Create");
+    if (!f) return;
+    this.applyBodyForm(b, f);
+    d.bodies.push(b); d.bodies.sort((x, y) => x.a - y.a);
+    this.commit();
+    this.select(this.nodes.find(n => n.obj.id === b.id));
+  }
+
+  async editStar(companion = false) {
+    const d = this.data, st = companion ? d.companion : d.star;
+    if (!st) return;
+    const f = await formDialog(`Edit ${st.name}`, `
+      <div class="form-group"><label>Name</label><input type="text" name="name" value="${esc(st.name)}" autofocus></div>
+      <div class="form-group"><label>Class</label><select name="cls">${Object.entries(STAR_CLASSES).map(([k, c]) => `<option value="${k}" ${st.cls === k ? "selected" : ""}>${c.label}</option>`).join("")}</select></div>
+      ${companion ? "" : `<div class="form-group"><label>Companion star</label><input type="checkbox" name="companion" ${d.companion ? "checked" : ""}></div>`}
+      <p class="notes">Changing the class updates the star's mass, brightness and habitable zone. Planets stay where they are; use Regenerate for a fresh layout.</p>`);
+    if (!f) return;
+    st.name = f.name?.trim() || st.name;
+    if (f.cls && f.cls !== st.cls) Object.assign(st, makeStar(f.cls, st.name, Math.random));
+    if (!companion) {
+      if (f.companion && !d.companion) d.companion = makeStar("M", `${st.name} B`, Math.random);
+      if (!f.companion) d.companion = null;
+    }
+    this.commit();
+  }
+
+  async regenerate() {
+    const f = await formDialog("Regenerate System", `
+      <p class="notes"><b>This replaces every planet, moon and belt in ${esc(this.sys.name)}</b>, including your edits and links.</p>
+      <div class="form-group"><label>Seed</label><input type="text" name="seed" value="${foundry.utils.randomID(6)}"></div>
+      <div class="form-group"><label>Star</label><select name="starClass"><option value="">Match the galaxy map</option>${Object.entries(STAR_CLASSES).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join("")}</select></div>
+      <div class="form-group"><label>Planets and belts</label><input type="number" name="planets" value="" min="0" max="16" placeholder="Random"></div>`, "Regenerate");
+    if (!f) return;
+    this.data = generateStarSystem(this.sys, f);
+    this.selected = null; this.follow = null;
+    this.commit();
+    this.resetView();
   }
 }
 
@@ -1982,6 +2855,7 @@ Hooks.once("ready", () => {
     if (!activeMap || activeMap.scene.id !== msg?.sceneId) return;
     if (msg.type === "view") Object.assign(activeMap.goal, msg.goal);
     if (msg.type === "jump") { activeMap.data.partyAt = msg.to; activeMap.doJump(msg.to); }
+    if (msg.type === "system") { activeMap.openSystem(msg.systemId); return; }
     if (msg.type === "dive") {
       const o = [...activeMap.data.systems, ...activeMap.data.gates].find(x => x.id === msg.to);
       if (o) activeMap.dive(o);

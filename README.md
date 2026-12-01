@@ -41,6 +41,15 @@ https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js and save it as 
 - **Names** only appear near your cursor, so crowded areas stay readable; overlapping names are thinned out (nearest to the cursor wins). The hovered/selected point and the party's location are always labelled. Hold **Alt** to show every name. Change the radius in Configure Settings → Galaxy Map: label radius (per player).
 - Click a star system or fast-travel point for its info panel.
 
+## Star system maps
+Every star system on the galaxy map has its own system map. Open it with **View system** in the system's info panel, or by **double-clicking** the system (a system with a linked scene still takes you to that scene; Alt+double-click just flies the camera there).
+
+- **What you see:** the star (and any companion star), planets on animated orbits with procedurally painted surfaces, moons, rings, asteroid belts and the habitable zone. Orbits are drawn on a compressed scale so close-in and distant planets both fit on screen. Close up the view is 3D; zoomed out it becomes a top-down chart.
+- **Details:** click a star, planet, belt or moon for its stats (orbit, year, day, diameter, gravity, atmosphere, temperature, water, moons, rings, notable feature, faction). Double-click, or **Follow**, to have the camera track a body.
+- **Controls:** same as the galaxy (drag, right-drag, scroll, WASD). Toolbar: **Galaxy** (back), **Pause/Play**, **Speed**, **Habitable zone**, **Whole system**, and for the GM **Show players** (opens the same system for every player on the map).
+- **Generation:** each system is generated from its id, so it looks the same for everyone without being saved. The star matches the colour and size of the system's dot on the galaxy map (red dots are red dwarfs, big warm dots can be red giants, and so on). Planet types follow the star's habitable zone and frost line: lava and toxic worlds close in, terrestrial, ocean and garden worlds in the habitable zone, gas and ice giants further out.
+- **GM editing (Edit system):** **Add planet**, **Add belt**, **Edit star** (name, class, companion), **Regenerate** (new seed, choose the star and planet count) and **Reset to default**. Each planet's panel has **Edit** (name, type, orbit, size, gravity, atmosphere, day, water, temperature, moons, rings, notable feature, linked scene, journal, notes), **Hide/Reveal** and **Delete**. Drag a journal or scene onto a planet to link it; linked planets get **Enter** and **Take party there**. Edited systems are saved with the map and included in exports.
+
 ## GM tools (toolbar at top)
 The editing tools are tucked away behind **Edit map** (pen-and-ruler button). Click it to show them and **Close editor** to hide them again; the toolbar remembers which you last used. Faction/brush controls only appear while Paint or Erase is selected, and the level controls only while adding systems or fast-travel points.
 

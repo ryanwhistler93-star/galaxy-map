@@ -1841,6 +1841,32 @@ const FEATURES_HAB = ["Thriving colony", "Frontier colony", "Corporate colony", 
 const FEATURES_OTHER = ["Mining outpost", "Pirate haven", "Ancient ruins", "Orbital shipyard", "Research station", "Derelict fleet",
   "Refuelling depot", "Smuggler's cache", "Military listening post", "Trade station", "Prison facility", "Crashed starship",
   "Salvage yard", "Hidden maw beacon", "Automated factory"];
+const POI_KINDS = {
+  station:  { label: "Space station",     color: "#7fd4ff" },
+  shipyard: { label: "Shipyard",          color: "#a0b4ff" },
+  outpost:  { label: "Outpost",           color: "#9fe09f" },
+  derelict: { label: "Derelict / wreck",  color: "#c8b08c" },
+  maw:      { label: "Maw / jump point",  color: "#c07bff" },
+  beacon:   { label: "Beacon",            color: "#ffd84a" },
+  fleet:    { label: "Fleet",             color: "#ff6a5a" },
+  anomaly:  { label: "Anomaly",           color: "#ff7ad9" },
+  cache:    { label: "Hidden cache",      color: "#e0c070" },
+  other:    { label: "Other",             color: "#ffffff" }
+};
+const STATION_NAMES = ["Haven", "Anchor", "Waypoint", "Bastion", "Lantern", "Meridian", "Citadel", "Harbour", "Spindle", "Crossroads"];
+const WRECK_NAMES = ["Unbroken Oath", "Silent Mercy", "Last Light", "Iron Psalm", "Wandering Star", "Red Ledger", "Second Chance", "Black Tide"];
+
+/** Moon / satellite angular speed from an orbital period in days (compressed for display). */
+function satOmega(periodDays) { return clamp(4 / Math.sqrt(Math.max(0.05, Number(periodDays) || 1)), 0.05, 2.5); }
+
+function makePoi(rnd, kind, name, where = {}) {
+  return {
+    id: seededId(rnd), kind, name, parent: where.parent ?? "", a: where.a ?? 1, dist: where.dist ?? 4,
+    period: "", incl: Math.round((rnd() - 0.5) * 40), retro: false, stationary: !!where.stationary,
+    angle0: rnd() * Math.PI * 2, hidden: false, notes: "", journal: "", sceneId: ""
+  };
+}
+
 const ATMOSPHERES = ["None", "Trace", "Thin", "Breathable", "Dense", "Toxic", "Corrosive", "Hydrogen–helium", "Hydrogen–methane"];
 
 /** An id drawn from a seeded generator, so generated systems match on every client. */
@@ -1955,7 +1981,21 @@ function generateStarSystem(sys, opts = {}) {
   }
   const belts = bodies.filter(b => b.type === "belt");
   if (belts.length > 1) belts.forEach((b, i) => { b.name = `${sys.name} ${["Inner", "Middle", "Outer"][Math.round(i * 2 / (belts.length - 1))]} Belt`; });
-  return { version: 1, seed, star, companion, bodies, generated: true };
+  const pois = [], pick = arr => arr[Math.floor(rnd() * arr.length)];
+  const notable = bodies.filter(b => b.type !== "belt" && (HABITABLE.has(b.type) || b.feature));
+  if (notable.length && rnd() < 0.5) {
+    const host = pick(notable);
+    pois.push(makePoi(rnd, "station", `${pick(STATION_NAMES)} Station`, { parent: host.id, dist: 2.2 + rnd() * 2 }));
+  }
+  if (bodies.length && rnd() < 0.15) {
+    const near = pick(bodies);
+    pois.push(makePoi(rnd, "derelict", `Wreck of the ${pick(WRECK_NAMES)}`, { a: +(near.a * (1.1 + rnd() * 0.3)).toPrecision(3) }));
+  }
+  if (rnd() < 0.12) {
+    const edge = (bodies.at(-1)?.a ?? systemZones(star).hz[1]) * 1.6;
+    pois.push(makePoi(rnd, "maw", `${sys.name} Maw`, { a: +edge.toPrecision(3), stationary: true }));
+  }
+  return { version: 1, seed, star, companion, bodies, pois, generated: true };
 }
 
 /** Fill in anything missing from stored system data. */
@@ -1970,6 +2010,12 @@ function normalizeSystemData(d, sys) {
     for (const m of b.moons) { m.id ||= uid(); m.seed ||= uid(); m.angle0 = Number.isFinite(m.angle0) ? m.angle0 : Math.random() * 6.28; }
   }
   out.bodies.sort((x, y) => x.a - y.a);
+  out.pois = Array.isArray(out.pois) ? out.pois.filter(p => p && typeof p === "object") : [];
+  for (const p of out.pois) {
+    p.id ||= uid(); p.kind = POI_KINDS[p.kind] ? p.kind : "other"; p.name ||= POI_KINDS[p.kind].label;
+    p.angle0 = Number.isFinite(p.angle0) ? p.angle0 : Math.random() * Math.PI * 2;
+    p.a = Math.max(0.005, Number(p.a) || 1); p.dist = Math.max(1.1, Number(p.dist) || 4);
+  }
   return out;
 }
 
@@ -2186,15 +2232,51 @@ class SystemView {
       const node = { kind: "planet", obj: b, group: g, mesh, r, size, omega, angle0: b.angle0, pos: new T.Vector3(), orbit };
       this.nodes.push(node);
       const moonCount = (b.moons ?? []).length, moonSpan = Math.min(moonCount * 3, 26);
-      (b.moons ?? []).forEach((m, i) => {
+      (b.moons ?? []).filter(m => gm || !m.hidden).forEach((m, i) => {
         const ms = 0.5 + 1.4 * Math.sqrt(Math.max(0.02, Number(m.size) || 0.2));
-        const mm = new T.Mesh(new T.SphereGeometry(ms, 16, 8), new T.MeshStandardMaterial({ map: planetTexture(m.type, m.seed), roughness: 1 }));
+        const mm = new T.Mesh(new T.SphereGeometry(ms, 16, 8), new T.MeshStandardMaterial({ map: planetTexture(m.type, m.seed), roughness: 1, transparent: !!m.hidden, opacity: m.hidden ? 0.45 : 1 }));
         scene.add(mm);
-        const mr = size * 1.5 + 3 + (moonCount > 1 ? i / (moonCount - 1) : 0) * moonSpan;
-        this.nodes.push({ kind: "moon", obj: m, parent: node, group: mm, r: mr, size: ms, omega: 1.4 / Math.sqrt(1 + i), angle0: m.angle0, pos: new T.Vector3() });
+        const autoR = size * 1.5 + 3 + (moonCount > 1 ? i / (moonCount - 1) : 0) * moonSpan;
+        const dist = Number(m.dist) > 1 ? Number(m.dist) : autoR / size;          // in planet radii
+        const period = Number(m.period) > 0 ? Number(m.period) : +(2 * dist ** 1.5).toFixed(1);
+        const incl = THREE.MathUtils.degToRad(Number(m.incl) || 0);
+        this.nodes.push({
+          kind: "moon", obj: m, parent: node, group: mm, r: size * dist, size: ms, dist, period, incl,
+          omega: satOmega(period) * (m.retro ? -1 : 1), angle0: m.angle0, pos: new T.Vector3(),
+          satOrbit: this.satelliteOrbit(size * dist, incl, 0x8fb0d0)
+        });
       });
     }
-    this.extent = Math.max(200, ...this.nodes.map(n => n.kind === "moon" ? 0 : n.r + 40));
+    // points of interest
+    const planetNodes = new Map(this.nodes.filter(n => n.kind === "planet").map(n => [n.obj.id, n]));
+    for (const p of (d.pois ?? []).filter(p => gm || !p.hidden)) {
+      const kind = POI_KINDS[p.kind] ?? POI_KINDS.other, host = p.parent ? planetNodes.get(p.parent) : null;
+      if (p.parent && !host) continue;                                  // host planet hidden or deleted
+      const g = new T.Group();
+      const gem = new T.Mesh(new T.OctahedronGeometry(2.2), new T.MeshStandardMaterial({ color: kind.color, emissive: kind.color, emissiveIntensity: 0.55, roughness: 0.4, metalness: 0.3, transparent: !!p.hidden, opacity: p.hidden ? 0.45 : 1 }));
+      g.add(gem);
+      const marker = map.makePoints([{ x: 0, y: 0, z: 0, color: hexToRgb(kind.color), size: 1 }], { scale: 1, min: 16, max: 16, ring: true, opacity: p.hidden ? 0.4 : 0.9 });
+      g.add(marker);
+      scene.add(g);
+      const incl = THREE.MathUtils.degToRad(Number(p.incl) || 0);
+      let r, omega, period;
+      if (host) {
+        r = host.size * p.dist;
+        period = Number(p.period) > 0 ? Number(p.period) : +(2 * p.dist ** 1.5).toFixed(1);
+        omega = satOmega(period);
+      } else {
+        r = this.orbitR(p.a);
+        period = Number(p.period) > 0 ? Number(p.period) : Math.round(365.25 * Math.sqrt(p.a ** 3 / Math.max(0.05, d.star.mass)));
+        omega = clamp(0.22 / Math.max(0.001, period / 365.25) ** 0.35, 0.01, 0.7);
+      }
+      if (p.stationary) omega = 0;
+      this.nodes.push({
+        kind: "poi", obj: p, parent: host, group: g, mesh: gem, r, size: 3, incl, period,
+        omega: omega * (p.retro ? -1 : 1), angle0: p.angle0, pos: new T.Vector3(),
+        satOrbit: this.satelliteOrbit(r, incl, new T.Color(kind.color).getHex(), !host)
+      });
+    }
+    this.extent = Math.max(200, ...this.nodes.map(n => n.kind === "moon" || (n.kind === "poi" && n.parent) ? 0 : n.r + 40));
 
     // selection ring
     this.selRing = map.makePoints([{ x: 0, y: 0, z: 0, color: [1, 1, 1], size: 1 }], { scale: 1, min: 34, max: 34, ring: true });
@@ -2211,6 +2293,17 @@ class SystemView {
     }
     if (this.selected) this.selected = this.nodes.find(n => n.obj.id && n.obj.id === this.selected.obj.id) ?? (this.selected.kind === "star" ? this.nodes[0] : null);
     if (this.follow) this.follow = this.nodes.find(n => n.obj.id && n.obj.id === this.follow.obj.id) ?? null;
+  }
+
+  /** Faint orbit ring for a moon or point of interest (tilted by its inclination). */
+  satelliteOrbit(r, incl, color, alwaysShown = false) {
+    const T = THREE, pts = [], ci = Math.cos(incl), si = Math.sin(incl);
+    for (let i = 0; i <= 96; i++) { const t = i / 96 * Math.PI * 2; pts.push(Math.cos(t) * r, Math.sin(t) * r * si, Math.sin(t) * r * ci); }
+    const geo = new T.BufferGeometry(); geo.setAttribute("position", new T.Float32BufferAttribute(pts, 3));
+    const line = new T.Line(geo, new T.LineBasicMaterial({ color, transparent: true, opacity: alwaysShown ? 0.3 : 0.4, depthWrite: false }));
+    line.visible = alwaysShown; line.frustumCulled = false; line.userData.alwaysShown = alwaysShown;
+    this.scene.add(line);
+    return line;
   }
 
   resetView(instant = false) {
@@ -2230,8 +2323,16 @@ class SystemView {
       const ang = n.angle0 + n.omega * this.simT;
       const cx = n.parent ? n.parent.pos.x : 0, cz = n.parent ? n.parent.pos.z : 0;
       if (n.kind === "belt") { n.group.rotation.y = -n.omega * this.simT; n.pos.set(Math.cos(-Math.PI / 4) * n.r, 0, Math.sin(-Math.PI / 4) * n.r); continue; }
-      n.pos.set(cx + Math.cos(ang) * n.r, 0, cz + Math.sin(ang) * n.r);
+      const ci = Math.cos(n.incl || 0), si = Math.sin(n.incl || 0), cy0 = n.parent ? n.parent.pos.y : 0;
+      n.pos.set(cx + Math.cos(ang) * n.r, cy0 + Math.sin(ang) * n.r * si, cz + Math.sin(ang) * n.r * ci);
       n.group.position.copy(n.pos);
+      if (n.satOrbit) {
+        n.satOrbit.position.set(cx, cy0, cz);
+        const focusSat = n === this.selected || n === this.hovered || n === this.follow;
+        const focusParent = n.parent && (n.parent === this.selected || n.parent === this.follow);
+        n.satOrbit.visible = n.satOrbit.userData.alwaysShown || focusSat || focusParent;
+        n.satOrbit.material.opacity = focusSat ? 0.9 : n.satOrbit.userData.alwaysShown ? 0.3 : 0.4;
+      }
       if (n.mesh) n.mesh.rotation.y += dt * 0.3 * (this.paused ? 0 : 1);
     }
     // keyboard movement
@@ -2275,7 +2376,8 @@ class SystemView {
   updateLabels() {
     const w = window.innerWidth, h = window.innerHeight, v = this.map.tmpV;
     for (const n of this.nodes) {
-      const showMoon = n.kind !== "moon" || n === this.hovered || n === this.selected || n.parent === this.selected || n.parent === this.follow;
+      const satellite = n.kind === "moon" || (n.kind === "poi" && n.parent);
+      const showMoon = !satellite || n === this.hovered || n === this.selected || n === this.follow || n.parent === this.selected || n.parent === this.follow || this.cam.dist < 180;
       v.copy(n.pos).project(this.map.camera);
       if (!showMoon || v.z > 1 || v.z < -1) { n.el.style.display = "none"; continue; }
       n.el.style.display = "";
@@ -2288,7 +2390,8 @@ class SystemView {
     const w = window.innerWidth, h = window.innerHeight, v = this.map.tmpV;
     let best = null, bd = Infinity;
     for (const n of this.nodes) {
-      if (n.kind === "moon" && !(n.parent === this.selected || n.parent === this.follow || this.cam.dist < 260)) continue;
+      const satellite = n.kind === "moon" || (n.kind === "poi" && n.parent);
+      if (satellite && !(n.parent === this.selected || n.parent === this.follow || n === this.follow || this.cam.dist < 260)) continue;
       v.copy(n.pos).project(this.map.camera);
       if (v.z > 1 || v.z < -1) continue;
       const d = Math.hypot((v.x + 1) / 2 * w - x, (1 - v.y) / 2 * h - y);
@@ -2381,7 +2484,7 @@ class SystemView {
     if (!this.isGM) return;
     let data; try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
     const n = this.pick(e.clientX, e.clientY, 30);
-    if (!n || !["planet", "belt"].includes(n.kind) || !data?.uuid) return;
+    if (!n || !["planet", "belt", "moon", "poi"].includes(n.kind) || !data?.uuid) return;
     if (data.type === "Scene") { const s = await fromUuid(data.uuid); if (s) n.obj.sceneId = s.id; }
     else if (["JournalEntry", "JournalEntryPage"].includes(data.type)) n.obj.journal = data.uuid;
     else return;
@@ -2413,7 +2516,7 @@ class SystemView {
     if (gm) h += act("sync", "fa-eye", "Show players") + `<span class="sep"></span>` + act("edit", this.editOpen ? "fa-xmark" : "fa-pen-ruler", this.editOpen ? "Close editor" : "Edit system", this.editOpen ? "active" : "");
     h += `</div>`;
     if (gm && this.editOpen) {
-      h += `<div class="gm-row gm-edit">` + act("add-planet", "fa-earth-europe", "Add planet") + act("add-belt", "fa-circle-dot", "Add belt")
+      h += `<div class="gm-row gm-edit">` + act("add-planet", "fa-earth-europe", "Add planet") + act("add-belt", "fa-circle-dot", "Add belt") + act("add-poi", "fa-satellite", "Add point of interest")
         + act("edit-star", "fa-sun", "Edit star") + act("regen", "fa-dice", "Regenerate")
         + (s?.system ? act("reset-gen", "fa-rotate-left", "Reset to default") : "") + `</div>`;
     }
@@ -2436,6 +2539,7 @@ class SystemView {
       case "edit": this.editOpen = !this.editOpen; return this.renderToolbar();
       case "add-planet": return this.addBody(false);
       case "add-belt": return this.addBody(true);
+      case "add-poi": return this.addPoi();
       case "edit-star": return this.editStar();
       case "regen": return this.regenerate();
       case "reset-gen": {
@@ -2472,6 +2576,21 @@ class SystemView {
       row("Type", esc(PLANET_TYPES[o.type]?.label ?? o.type));
       row("Diameter", `${this.fmt(Math.round(o.size * 12742), 0)} km`);
       row("Orbits", esc(n.parent.obj.name));
+      row("Orbit distance", `${this.fmt(n.dist, 1)} × planet radius`);
+      row("Orbital period", `${this.fmt(n.period, 1)} days${o.retro ? " (retrograde)" : ""}`);
+      if (Number(o.incl)) row("Inclination", `${this.fmt(o.incl, 0)}°`);
+      if (gm) actions += `<button type="button" data-action="edit"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button type="button" data-action="toggle-hidden"><i class="fa-solid ${o.hidden ? "fa-eye" : "fa-eye-slash"}"></i> ${o.hidden ? "Reveal" : "Hide"}</button>
+        <button type="button" data-action="delete" class="danger"><i class="fa-solid fa-trash"></i> Delete</button>`;
+    } else if (n.kind === "poi") {
+      kind = esc(POI_KINDS[o.kind]?.label ?? "Point of interest");
+      row("Location", n.parent ? `Orbiting ${esc(n.parent.obj.name)}` : o.stationary ? `Holding at ${this.fmt(o.a, 3)} AU` : `Orbiting the star at ${this.fmt(o.a, 3)} AU`);
+      if (n.parent) row("Orbit distance", `${this.fmt(o.dist, 1)} × planet radius`);
+      if (!o.stationary) row("Orbital period", `${this.fmt(n.period, 1)} days${o.retro ? " (retrograde)" : ""}`);
+      if (Number(o.incl)) row("Inclination", `${this.fmt(o.incl, 0)}°`);
+      if (gm) actions += `<button type="button" data-action="edit"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button type="button" data-action="toggle-hidden"><i class="fa-solid ${o.hidden ? "fa-eye" : "fa-eye-slash"}"></i> ${o.hidden ? "Reveal" : "Hide"}</button>
+        <button type="button" data-action="delete" class="danger"><i class="fa-solid fa-trash"></i> Delete</button>`;
     } else {
       kind = n.kind === "belt" ? "Asteroid belt" : esc(PLANET_TYPES[o.type]?.label ?? o.type);
       row("Orbit", `${this.fmt(o.a, 3)} AU`);
@@ -2519,13 +2638,18 @@ class SystemView {
       case "scene-view": return this.enterScene(this._panelLinks.sceneId, false);
       case "scene-activate": return this.enterScene(this._panelLinks.sceneId, true);
       case "edit-star": return this.editStar(n.kind === "companion");
-      case "edit": return this.editBody(n.obj);
+      case "edit": return n.kind === "moon" ? this.editMoon(n) : n.kind === "poi" ? this.editPoi(n.obj) : this.editBody(n.obj);
       case "toggle-hidden": n.obj.hidden = !n.obj.hidden; return this.commit();
       case "delete": {
         const ok = await confirmDialog("Delete", `<p>Delete <b>${esc(n.obj.name)}</b> from this system?</p>`);
         if (!ok) return;
-        this.data.bodies = this.data.bodies.filter(x => x.id !== n.obj.id);
-        this.selected = null; return this.commit();
+        if (n.kind === "moon") n.parent.obj.moons = n.parent.obj.moons.filter(x => x.id !== n.obj.id);
+        else if (n.kind === "poi") this.data.pois = this.data.pois.filter(x => x.id !== n.obj.id);
+        else {
+          this.data.bodies = this.data.bodies.filter(x => x.id !== n.obj.id);
+          this.data.pois = (this.data.pois ?? []).filter(x => x.parent !== n.obj.id);   // its stations go with it
+        }
+        this.selected = null; this.follow = null; return this.commit();
       }
     }
   }
@@ -2608,6 +2732,94 @@ class SystemView {
     d.bodies.push(b); d.bodies.sort((x, y) => x.a - y.a);
     this.commit();
     this.select(this.nodes.find(n => n.obj.id === b.id));
+  }
+
+  /** Fields shared by moons and points of interest: links, visibility, notes. */
+  linkFields(o, dropHint) {
+    const scenes = game.scenes.filter(s => s.id !== this.map.scene.id).sort((x, y) => x.name.localeCompare(y.name));
+    return `
+      <div class="form-group"><label>Linked scene</label><select name="sceneId"><option value="">None</option>${scenes.map(s => `<option value="${s.id}" ${o.sceneId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+      <div class="form-group"><label>Hidden from players</label><input type="checkbox" name="hidden" ${o.hidden ? "checked" : ""}></div>
+      <div class="form-group wide"><label>Journal UUID</label><input type="text" name="journal" value="${esc(o.journal)}" placeholder="${dropHint}"></div>
+      <div class="form-group stacked"><label>Notes (shown to players)</label><textarea name="notes" rows="3">${esc(o.notes)}</textarea></div>`;
+  }
+
+  orbitFields(o, { period, dist, showDist = true }) {
+    return `
+      ${showDist ? `<div class="form-group"><label>Orbit distance (× planet radius)</label><input type="number" name="dist" value="${+Number(dist).toFixed(2)}" step="any" min="1.1"></div>` : ""}
+      <div class="form-group"><label>Orbital period (days)</label><input type="number" name="period" value="${o.period === "" || o.period == null ? "" : o.period}" step="any" min="0.05" placeholder="Auto (${this.fmt(period, 1)})"></div>
+      <div class="form-group"><label>Inclination (°)</label><input type="number" name="incl" value="${Number(o.incl) || 0}" step="1" min="-90" max="90"></div>
+      <div class="form-group"><label>Start position (°)</label><input type="number" name="start" value="${Math.round(((o.angle0 ?? 0) * 180 / Math.PI) % 360)}" step="1" min="0" max="359"></div>
+      <div class="form-group"><label>Retrograde (orbits backwards)</label><input type="checkbox" name="retro" ${o.retro ? "checked" : ""}></div>`;
+  }
+
+  applyOrbitFields(o, f) {
+    const num = v => (v === "" || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    if (num(f.dist) !== null) o.dist = Math.max(1.1, num(f.dist));
+    o.period = num(f.period) !== null && num(f.period) > 0 ? num(f.period) : "";
+    o.incl = clamp(Math.round(num(f.incl) ?? 0), -90, 90);
+    if (num(f.start) !== null) o.angle0 = ((num(f.start) % 360) + 360) % 360 * Math.PI / 180;
+    o.retro = !!f.retro;
+  }
+
+  async editMoon(n) {
+    const m = n.obj, types = Object.entries(PLANET_TYPES).filter(([k]) => ROCKY.has(k));
+    const f = await formDialog(`Edit ${m.name}`, `
+      <div class="form-group"><label>Name</label><input type="text" name="name" value="${esc(m.name)}" autofocus></div>
+      <div class="form-group"><label>Type</label><select name="type">${types.map(([k, t]) => `<option value="${k}" ${m.type === k ? "selected" : ""}>${t.label}</option>`).join("")}</select></div>
+      <div class="form-group"><label>Size (× Earth)</label><input type="number" name="size" value="${m.size}" step="any" min="0.01"></div>
+      ${this.orbitFields(m, { period: n.period, dist: n.dist })}
+      ${this.linkFields(m, "Or drag a journal onto the moon")}`, "Save", { columns: 2 });
+    if (!f) return;
+    m.name = f.name?.trim() || m.name;
+    if (f.type && f.type !== m.type) { m.type = f.type; m.seed = uid(); }
+    m.size = Math.max(0.01, Number(f.size) || m.size);
+    this.applyOrbitFields(m, f);
+    Object.assign(m, { sceneId: f.sceneId ?? "", hidden: !!f.hidden, journal: (f.journal ?? "").trim(), notes: f.notes ?? "" });
+    this.commit();
+  }
+
+  poiForm(p, period) {
+    const planets = this.data.bodies.filter(b => b.type !== "belt");
+    return `
+      <div class="form-group"><label>Name</label><input type="text" name="name" value="${esc(p.name)}" autofocus></div>
+      <div class="form-group"><label>Kind</label><select name="kind">${Object.entries(POI_KINDS).map(([k, v]) => `<option value="${k}" ${p.kind === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></div>
+      <div class="form-group wide"><label>Location</label><select name="parent"><option value="">Orbiting the star</option>${planets.map(b => `<option value="${b.id}" ${p.parent === b.id ? "selected" : ""}>Orbiting ${esc(b.name)}</option>`).join("")}</select></div>
+      <div class="form-group"><label>Orbit around the star (AU)</label><input type="number" name="a" value="${p.a}" step="any" min="0.005"></div>
+      <div class="form-group"><label>Orbit around a planet (× planet radius)</label><input type="number" name="dist" value="${p.dist}" step="any" min="1.1"></div>
+      ${this.orbitFields(p, { period, dist: p.dist, showDist: false })}
+      <div class="form-group"><label>Stationary (doesn't orbit)</label><input type="checkbox" name="stationary" ${p.stationary ? "checked" : ""}></div>
+      ${this.linkFields(p, "Or drag a journal onto it")}`;
+  }
+
+  applyPoiForm(p, f) {
+    p.name = f.name?.trim() || p.name;
+    p.kind = POI_KINDS[f.kind] ? f.kind : p.kind;
+    p.parent = f.parent ?? "";
+    if (Number(f.a) > 0) p.a = Number(f.a);
+    this.applyOrbitFields(p, f);
+    Object.assign(p, { stationary: !!f.stationary, sceneId: f.sceneId ?? "", hidden: !!f.hidden, journal: (f.journal ?? "").trim(), notes: f.notes ?? "" });
+  }
+
+  async editPoi(p) {
+    const n = this.nodes.find(x => x.obj === p);
+    const f = await formDialog(`Edit ${p.name}`, this.poiForm(p, n?.period ?? 1), "Save", { columns: 2 });
+    if (!f) return;
+    this.applyPoiForm(p, f);
+    this.commit();
+  }
+
+  async addPoi() {
+    const d = this.data, host = this.selected?.kind === "planet" ? this.selected.obj : null;
+    const mid = d.bodies.length ? d.bodies[Math.floor(d.bodies.length / 2)].a * 1.2 : systemZones(d.star).hz[0];
+    const p = makePoi(Math.random, "station", host ? `${host.name} Station` : "New Station", host ? { parent: host.id, dist: 3 } : { a: +mid.toPrecision(3) });
+    p.incl = 0;
+    const f = await formDialog("New Point of Interest", this.poiForm(p, 1), "Create", { columns: 2 });
+    if (!f) return;
+    this.applyPoiForm(p, f);
+    (d.pois ??= []).push(p);
+    this.commit();
+    this.select(this.nodes.find(n => n.obj.id === p.id));
   }
 
   async editStar(companion = false) {

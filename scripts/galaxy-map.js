@@ -104,13 +104,15 @@ function readForm(form) {
 }
 
 /** Show a form dialog and resolve with its values (or null if cancelled). */
-async function formDialog(title, content, okLabel = "Save") {
+async function formDialog(title, content, okLabel = "Save", { columns = 1 } = {}) {
   const { DialogV2 } = foundry.applications.api;
   try {
     return await DialogV2.prompt({
       window: { title },
-      position: { width: 420 },
-      content,
+      position: { width: columns > 1 ? 580 : 420 },
+      classes: ["rw-gm-dialog"],
+      // The fields scroll inside the dialog so the Save / Cancel buttons always stay on screen.
+      content: `<div class="rw-gm-form${columns > 1 ? " two-col" : ""}">${content}</div>`,
       rejectClose: false,
       ok: { label: okLabel, callback: (event, button) => readForm(button.form) }
     });
@@ -2559,7 +2561,7 @@ class SystemView {
       <div class="form-group"><label>Average temperature (°C)</label><input type="number" name="temp" value="${b.temp ?? 0}"></div>
       <div class="form-group"><label>Of note</label><input type="text" name="feature" value="${esc(b.feature)}" placeholder="e.g. Pirate haven, Ancient ruins" list="gm-feat"><datalist id="gm-feat">${[...FEATURES_HAB, ...FEATURES_OTHER].map(a => `<option value="${esc(a)}">`).join("")}</datalist></div>
       <div class="form-group"><label>Linked scene</label><select name="sceneId"><option value="">None</option>${scenes.map(s => `<option value="${s.id}" ${b.sceneId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
-      <div class="form-group"><label>Journal UUID</label><input type="text" name="journal" value="${esc(b.journal)}" placeholder="Or drag a journal onto the planet"></div>
+      <div class="form-group wide"><label>Journal UUID</label><input type="text" name="journal" value="${esc(b.journal)}" placeholder="Or drag a journal onto the planet"></div>
       <div class="form-group"><label>Hidden from players</label><input type="checkbox" name="hidden" ${b.hidden ? "checked" : ""}></div>
       <div class="form-group stacked"><label>Notes (shown to players)</label><textarea name="notes" rows="3">${esc(b.notes)}</textarea></div>`;
   }
@@ -2588,7 +2590,7 @@ class SystemView {
   }
 
   async editBody(b) {
-    const f = await formDialog(`Edit ${b.name}`, this.bodyForm(b));
+    const f = await formDialog(`Edit ${b.name}`, this.bodyForm(b), "Save", { columns: 2 });
     if (!f) return;
     this.applyBodyForm(b, f);
     this.data.bodies.sort((x, y) => x.a - y.a);
@@ -2600,7 +2602,7 @@ class SystemView {
     const last = d.bodies.at(-1)?.a ?? systemZones(d.star).hz[0];
     const num = d.bodies.filter(b => b.type !== "belt").length + 1;
     const b = makeBody(rnd, d.star, this.sys.name, d.bodies.length ? last * 1.6 : last, num, isBelt ? "belt" : undefined);
-    const f = await formDialog(isBelt ? "New Asteroid Belt" : "New Planet", this.bodyForm(b), "Create");
+    const f = await formDialog(isBelt ? "New Asteroid Belt" : "New Planet", this.bodyForm(b), "Create", { columns: 2 });
     if (!f) return;
     this.applyBodyForm(b, f);
     d.bodies.push(b); d.bodies.sort((x, y) => x.a - y.a);

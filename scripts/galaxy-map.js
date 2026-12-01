@@ -98,13 +98,14 @@ function readForm(form) {
   const out = {};
   for (const el of form?.elements ?? []) {
     if (!el.name) continue;
+    if (el.dataset?.multi !== undefined) { (out[el.name] ??= []); if (el.checked) out[el.name].push(el.value); continue; }
     out[el.name] = el.type === "checkbox" ? el.checked : el.value;
   }
   return out;
 }
 
 /** Show a form dialog and resolve with its values (or null if cancelled). */
-async function formDialog(title, content, okLabel = "Save", { columns = 1 } = {}) {
+async function formDialog(title, content, okLabel = "Save", { columns = 1, onRender } = {}) {
   const { DialogV2 } = foundry.applications.api;
   try {
     return await DialogV2.prompt({
@@ -114,7 +115,8 @@ async function formDialog(title, content, okLabel = "Save", { columns = 1 } = {}
       // The fields scroll inside the dialog so the Save / Cancel buttons always stay on screen.
       content: `<div class="rw-gm-form${columns > 1 ? " two-col" : ""}">${content}</div>`,
       rejectClose: false,
-      ok: { label: okLabel, callback: (event, button) => readForm(button.form) }
+      ok: { label: okLabel, callback: (event, button) => readForm(button.form) },
+      render: onRender ? (event, dialog) => { try { onRender(dialog.element ?? event?.target?.element); } catch (err) { console.warn(err); } } : undefined
     });
   } catch { return null; }
 }
@@ -589,22 +591,44 @@ class GalaxyMap {
   }
 
   /** Open the star system map for a system node (with a short zoom-in first). */
-  openSystem(id, animate = true) {
+  openSystem(id, animate = true, focusId = null) {
     const s = this.data.systems.find(x => x.id === id);
     if (!s || (!this.isGM && s.hidden) || !this.renderer) return;
-    if (this.sysView?.sysId === id) return;
+    if (this.sysView?.sysId === id) { if (focusId) this.sysView.focusById(focusId); return; }
     this.sysView?.close();
     const go = () => {
       if (this.destroyed) return;
       this.select(null);
       this.sysView = new SystemView(this, id);
       this.sysView.open();
+      if (focusId) this.sysView?.focusById(focusId);
     };
     if (animate) { this.dive(s); clearTimeout(this._sysTimer); this._sysTimer = setTimeout(go, 750); }
     else go();
   }
 
   closeSystem() { this.sysView?.close(); }
+
+  /** Jump along a route from inside a system. Arriving at a maw that belongs to a system opens that system. */
+  jumpFromSystem(destId, party = false) {
+    const dest = this.data.gates.find(g => g.id === destId);
+    if (!dest) return;
+    this.closeSystem();
+    if (party && this.isGM) {
+      this.data.partyAt = dest.id;
+      this.save();
+      game.socket.emit(SOCKET, { type: "jump", sceneId: this.scene.id, to: dest.id });
+    }
+    this.doJump(dest.id);
+    const home = dest.systemId && this.data.systems.find(s => s.id === dest.systemId);
+    if (home && (this.isGM || !home.hidden)) {
+      clearTimeout(this._arriveTimer);
+      this._arriveTimer = setTimeout(() => {
+        this.openSystem(home.id, true, dest.poiId);
+        if (party && this.isGM) game.socket.emit(SOCKET, { type: "system", sceneId: this.scene.id, systemId: home.id, focus: dest.poiId });
+      }, 1500);
+    }
+  }
 
   /* ---------- saving ---------- */
 
@@ -1472,10 +1496,13 @@ class GalaxyMap {
     const ok = await confirmDialog("Delete", `<p>Delete <b>${esc(it.obj.name)}</b>?</p>`);
     if (!ok) return;
     const d = this.data;
-    if (it.kind === "system") d.systems = d.systems.filter(s => s.id !== it.obj.id);
-    else {
+    if (it.kind === "system") {
+      d.systems = d.systems.filter(s => s.id !== it.obj.id);
+      for (const g of d.gates) if (g.systemId === it.obj.id) { delete g.systemId; delete g.poiId; }
+    } else {
       d.gates = d.gates.filter(g => g.id !== it.obj.id);
       for (const g of d.gates) g.links = g.links.filter(l => l !== it.obj.id);
+      for (const sy of d.systems) for (const p of sy.system?.pois ?? []) if (p.gateId === it.obj.id) delete p.gateId;
     }
     if (d.partyAt === it.obj.id) d.partyAt = null;
     this.selected = null;
@@ -1753,7 +1780,7 @@ class GalaxyMap {
       }).join("") : `<p class="muted">No routes linked.</p>`;
     }
     h += `<div class="actions">
-      ${it.kind === "system" ? `<button type="button" data-action="system-view"><i class="fa-solid fa-sun"></i> View system</button>` : ""}
+      ${it.kind === "system" || (it.kind === "gate" && o.systemId && this.data.systems.some(sy => sy.id === o.systemId && (gm || !sy.hidden))) ? `<button type="button" data-action="system-view"><i class="fa-solid fa-sun"></i> View system</button>` : ""}
       <button type="button" data-action="fly"><i class="fa-solid fa-crosshairs"></i> Fly to</button>
       ${o.journal ? `<button type="button" data-action="journal"><i class="fa-solid fa-book-open"></i> Journal</button>` : ""}`;
     const linked = o.sceneId ? game.scenes.get(o.sceneId) : null;
@@ -1776,7 +1803,7 @@ class GalaxyMap {
     const it = this.selectedItem(); if (!it) return;
     switch (b.dataset.action) {
       case "close": return this.select(null);
-      case "system-view": return this.openSystem(it.obj.id);
+      case "system-view": return it.kind === "gate" ? this.openSystem(it.obj.systemId, true, it.obj.poiId) : this.openSystem(it.obj.id);
       case "fly": return this.flyTo(it.obj);
       case "journal": return this.openJournal(it.obj.journal);
       case "scene-view": return this.enterScene(it.obj, false);
@@ -2295,6 +2322,14 @@ class SystemView {
     if (this.follow) this.follow = this.nodes.find(n => n.obj.id && n.obj.id === this.follow.obj.id) ?? null;
   }
 
+  /** Select and follow a body or point of interest by id (used when arriving through a maw). */
+  focusById(id) {
+    const n = this.nodes?.find(x => x.obj?.id === id);
+    if (!n) return;
+    this.select(n);
+    this.focusOn(n);
+  }
+
   /** Faint orbit ring for a moon or point of interest (tilted by its inclination). */
   satelliteOrbit(r, incl, color, alwaysShown = false) {
     const T = THREE, pts = [], ci = Math.cos(incl), si = Math.sin(incl);
@@ -2557,7 +2592,7 @@ class SystemView {
     if (!n) { this.panelEl.classList.add("hidden"); this.panelEl.innerHTML = ""; return; }
     const o = n.obj, s = this.sys, rows = [];
     const row = (k, v) => { if (v !== "" && v !== undefined && v !== null) rows.push(`<tr><th>${k}</th><td>${v}</td></tr>`); };
-    let kind, notes = o.notes, journal = o.journal, sceneId = o.sceneId, actions = "";
+    let kind, notes = o.notes, journal = o.journal, sceneId = o.sceneId, actions = "", extra = "";
     if (n.kind === "star" || n.kind === "companion") {
       kind = n.kind === "star" ? "Star" : "Companion star";
       const z = systemZones(o);
@@ -2588,6 +2623,7 @@ class SystemView {
       if (n.parent) row("Orbit distance", `${this.fmt(o.dist, 1)} × planet radius`);
       if (!o.stationary) row("Orbital period", `${this.fmt(n.period, 1)} days${o.retro ? " (retrograde)" : ""}`);
       if (Number(o.incl)) row("Inclination", `${this.fmt(o.incl, 0)}°`);
+      if (o.kind === "maw") extra = this.mawSection(o);
       if (gm) actions += `<button type="button" data-action="edit"><i class="fa-solid fa-pen"></i> Edit</button>
         <button type="button" data-action="toggle-hidden"><i class="fa-solid ${o.hidden ? "fa-eye" : "fa-eye-slash"}"></i> ${o.hidden ? "Reveal" : "Hide"}</button>
         <button type="button" data-action="delete" class="danger"><i class="fa-solid fa-trash"></i> Delete</button>`;
@@ -2617,6 +2653,7 @@ class SystemView {
     if (o.hidden) h += `<div class="badge">Hidden from players</div>`;
     h += `<table class="gm-stats">${rows.join("")}</table>`;
     if (notes) h += `<p class="notes">${esc(notes)}</p>`;
+    h += extra;
     h += `<div class="actions">`;
     if (n.kind !== "belt") h += `<button type="button" data-action="follow"><i class="fa-solid fa-crosshairs"></i> ${n.kind === "star" ? "Centre" : "Follow"}</button>`;
     if (journal) h += `<button type="button" data-action="journal"><i class="fa-solid fa-book-open"></i> Journal</button>`;
@@ -2628,10 +2665,30 @@ class SystemView {
     this._panelLinks = { journal, sceneId };
   }
 
+  /** Routes out of a maw, as listed in its panel. */
+  mawSection(p) {
+    const gates = this.map.data.gates, gm = this.isGM;
+    const gate = p.gateId && gates.find(g => g.id === p.gateId);
+    if (!gate) return `<h4>Galaxy network</h4><p class="muted">Not connected to the galaxy map yet.${gm ? " Use Edit to connect it." : ""}</p>`;
+    const dests = gate.links.map(id => gates.find(g => g.id === id)).filter(g => g && (gm || !g.hidden));
+    let h = `<h4>Jump routes from ${esc(gate.name)}</h4>`;
+    if (!dests.length) return h + `<p class="muted">No routes linked.</p>`;
+    for (const g of dests) {
+      const ly = fmtLy(Math.hypot(g.x - gate.x, g.y - gate.y, g.z - gate.z));
+      const home = g.systemId ? this.map.data.systems.find(sy => sy.id === g.systemId) : null;
+      h += `<div class="dest"><span class="name">${esc(g.name)}${home ? ` <span class="muted">(${esc(home.name)})</span>` : ""}</span><span class="dist">${ly}</span>
+        <button type="button" data-action="maw-jump" data-id="${g.id}" data-tooltip="Jump your view there"><i class="fa-solid fa-eye"></i></button>
+        ${gm ? `<button type="button" data-action="maw-party" data-id="${g.id}" data-tooltip="Move the party and everyone's view"><i class="fa-solid fa-rocket"></i></button>` : ""}</div>`;
+    }
+    return h;
+  }
+
   async onPanel(e) {
     const b = e.target.closest("[data-action]"); if (!b) return;
     const n = this.selected; if (!n) return;
     switch (b.dataset.action) {
+      case "maw-jump": return this.map.jumpFromSystem(b.dataset.id, false);
+      case "maw-party": return this.map.jumpFromSystem(b.dataset.id, true);
       case "close": return this.select(null);
       case "follow": return this.focusOn(n);
       case "journal": return this.map.openJournal(this._panelLinks.journal);
@@ -2639,17 +2696,24 @@ class SystemView {
       case "scene-activate": return this.enterScene(this._panelLinks.sceneId, true);
       case "edit-star": return this.editStar(n.kind === "companion");
       case "edit": return n.kind === "moon" ? this.editMoon(n) : n.kind === "poi" ? this.editPoi(n.obj) : this.editBody(n.obj);
-      case "toggle-hidden": n.obj.hidden = !n.obj.hidden; return this.commit();
+      case "toggle-hidden":
+        n.obj.hidden = !n.obj.hidden;
+        this.commit();
+        if (n.kind === "poi") { this.syncMawGate(n.obj); this.map.save(); this.map.rebuild(); }
+        return;
       case "delete": {
         const ok = await confirmDialog("Delete", `<p>Delete <b>${esc(n.obj.name)}</b> from this system?</p>`);
         if (!ok) return;
         if (n.kind === "moon") n.parent.obj.moons = n.parent.obj.moons.filter(x => x.id !== n.obj.id);
-        else if (n.kind === "poi") this.data.pois = this.data.pois.filter(x => x.id !== n.obj.id);
+        else if (n.kind === "poi") {
+          this.unlinkMaw(n.obj);
+          this.data.pois = this.data.pois.filter(x => x.id !== n.obj.id);
+        }
         else {
           this.data.bodies = this.data.bodies.filter(x => x.id !== n.obj.id);
           this.data.pois = (this.data.pois ?? []).filter(x => x.parent !== n.obj.id);   // its stations go with it
         }
-        this.selected = null; this.follow = null; return this.commit();
+        this.selected = null; this.follow = null; this.commit(); return this.map.rebuild();
       }
     }
   }
@@ -2789,7 +2853,82 @@ class SystemView {
       <div class="form-group"><label>Orbit around a planet (× planet radius)</label><input type="number" name="dist" value="${p.dist}" step="any" min="1.1"></div>
       ${this.orbitFields(p, { period, dist: p.dist, showDist: false })}
       <div class="form-group"><label>Stationary (doesn't orbit)</label><input type="checkbox" name="stationary" ${p.stationary ? "checked" : ""}></div>
-      ${this.linkFields(p, "Or drag a journal onto it")}`;
+      ${this.linkFields(p, "Or drag a journal onto it")}
+      ${this.mawFields(p)}`;
+  }
+
+  /** Galaxy network controls for a maw: which fast-travel point it is, and its routes. */
+  mawFields(p) {
+    const map = this.map, sys = this.sys, gates = map.data.gates;
+    const own = p.gateId && gates.find(g => g.id === p.gateId);
+    const owner = g => g.systemId && g.systemId !== sys.id ? map.data.systems.find(s => s.id === g.systemId)?.name : null;
+    const options = gates.filter(g => g.id === p.gateId || !g.poiId || !g.systemId)
+      .sort((a, b) => Math.hypot(a.x - sys.x, a.z - sys.z) - Math.hypot(b.x - sys.x, b.z - sys.z))
+      .map(g => `<option value="${g.id}" ${g.id === p.gateId ? "selected" : ""}>${esc(g.name)} (${fmtLy(Math.hypot(g.x - sys.x, g.z - sys.z))} away)</option>`).join("");
+    const linked = new Set(own?.links ?? []);
+    const routes = gates.filter(g => g.id !== p.gateId)
+      .map(g => ({ g, d: Math.hypot(g.x - sys.x, g.z - sys.z) })).sort((a, b) => a.d - b.d)
+      .map(({ g, d }) => `<label class="gm-route"><input type="checkbox" name="routes" data-multi value="${g.id}" ${linked.has(g.id) ? "checked" : ""}>
+        <span>${esc(g.name)}${owner(g) ? ` <i>(${esc(owner(g))})</i>` : ""}</span><span class="dist">${fmtLy(d)}</span></label>`).join("");
+    return `
+      <div class="gm-maw wide">
+        <h4>Galaxy network <span class="muted">(Maw / jump point only)</span></h4>
+        <div class="form-group"><label>Fast-travel point on the galaxy map</label>
+          <select name="gateId"><option value="">Not connected</option><option value="__new" ${!own ? "selected" : ""}>Create a new one at this system</option>${options}</select></div>
+        <label>Jump routes (nearest first)</label>
+        <div class="gm-routes">${routes || `<p class="muted">No other fast-travel points yet.</p>`}</div>
+      </div>`;
+  }
+
+  /** Show the network section only while the Kind is a maw. */
+  mawToggle(root) {
+    const kind = root?.querySelector?.('select[name="kind"]'), box = root?.querySelector?.(".gm-maw");
+    if (!kind || !box) return;
+    const update = () => { box.style.display = kind.value === "maw" ? "" : "none"; };
+    kind.addEventListener("change", update); update();
+  }
+
+  /** Apply the network choices from the form: create/attach the fast-travel point and set its routes. */
+  applyMawForm(p, f) {
+    const map = this.map, gates = map.data.gates, sys = this.sys;
+    if (p.kind !== "maw") { this.unlinkMaw(p); return; }
+    let gate = p.gateId && gates.find(g => g.id === p.gateId);
+    if (f.gateId === "") { this.unlinkMaw(p); return; }
+    if (f.gateId === "__new" || !f.gateId) {
+      if (!gate) {
+        const ang = Math.random() * Math.PI * 2;
+        gate = { id: uid(), name: p.name, x: clamp(sys.x + Math.cos(ang) * 16, -EXTENT, EXTENT), y: sys.y, z: clamp(sys.z + Math.sin(ang) * 16, -EXTENT, EXTENT),
+          links: [], hidden: !!p.hidden, journal: "", notes: "", sceneId: "" };
+        gates.push(gate);
+      }
+    } else if (f.gateId !== p.gateId) {
+      this.unlinkMaw(p);
+      gate = gates.find(g => g.id === f.gateId);
+    }
+    if (!gate) return;
+    gate.systemId = sys.id; gate.poiId = p.id; p.gateId = gate.id;
+    // routes (two-way)
+    const want = new Set((Array.isArray(f.routes) ? f.routes : []).filter(id => id !== gate.id && gates.some(g => g.id === id)));
+    for (const other of gates) {
+      if (other.id === gate.id) continue;
+      const has = gate.links.includes(other.id);
+      if (want.has(other.id) && !has) { gate.links.push(other.id); if (!other.links.includes(gate.id)) other.links.push(gate.id); }
+      if (!want.has(other.id) && has) { gate.links = gate.links.filter(l => l !== other.id); other.links = other.links.filter(l => l !== gate.id); }
+    }
+    this.syncMawGate(p);
+  }
+
+  /** Keep the linked fast-travel point's hidden state in step with the maw. */
+  syncMawGate(p) {
+    const gate = p.gateId && this.map.data.gates.find(g => g.id === p.gateId);
+    if (gate) gate.hidden = !!p.hidden;
+  }
+
+  /** Detach a maw from its fast-travel point (the point itself stays on the galaxy map). */
+  unlinkMaw(p) {
+    const gate = p.gateId && this.map.data.gates.find(g => g.id === p.gateId);
+    if (gate && gate.poiId === p.id) { delete gate.systemId; delete gate.poiId; }
+    delete p.gateId;
   }
 
   applyPoiForm(p, f) {
@@ -2803,10 +2942,12 @@ class SystemView {
 
   async editPoi(p) {
     const n = this.nodes.find(x => x.obj === p);
-    const f = await formDialog(`Edit ${p.name}`, this.poiForm(p, n?.period ?? 1), "Save", { columns: 2 });
+    const f = await formDialog(`Edit ${p.name}`, this.poiForm(p, n?.period ?? 1), "Save", { columns: 2, onRender: el => this.mawToggle(el) });
     if (!f) return;
     this.applyPoiForm(p, f);
+    this.applyMawForm(p, f);
     this.commit();
+    this.map.rebuild();
   }
 
   async addPoi() {
@@ -2814,11 +2955,13 @@ class SystemView {
     const mid = d.bodies.length ? d.bodies[Math.floor(d.bodies.length / 2)].a * 1.2 : systemZones(d.star).hz[0];
     const p = makePoi(Math.random, "station", host ? `${host.name} Station` : "New Station", host ? { parent: host.id, dist: 3 } : { a: +mid.toPrecision(3) });
     p.incl = 0;
-    const f = await formDialog("New Point of Interest", this.poiForm(p, 1), "Create", { columns: 2 });
+    const f = await formDialog("New Point of Interest", this.poiForm(p, 1), "Create", { columns: 2, onRender: el => this.mawToggle(el) });
     if (!f) return;
     this.applyPoiForm(p, f);
     (d.pois ??= []).push(p);
+    this.applyMawForm(p, f);
     this.commit();
+    this.map.rebuild();
     this.select(this.nodes.find(n => n.obj.id === p.id));
   }
 
@@ -3068,8 +3211,8 @@ Hooks.once("ready", () => {
   game.socket.on(SOCKET, msg => {
     if (!activeMap || activeMap.scene.id !== msg?.sceneId) return;
     if (msg.type === "view") Object.assign(activeMap.goal, msg.goal);
-    if (msg.type === "jump") { activeMap.data.partyAt = msg.to; activeMap.doJump(msg.to); }
-    if (msg.type === "system") { activeMap.openSystem(msg.systemId); return; }
+    if (msg.type === "jump") { activeMap.closeSystem(); activeMap.data.partyAt = msg.to; activeMap.doJump(msg.to); }
+    if (msg.type === "system") { activeMap.openSystem(msg.systemId, true, msg.focus ?? null); return; }
     if (msg.type === "dive") {
       const o = [...activeMap.data.systems, ...activeMap.data.gates].find(x => x.id === msg.to);
       if (o) activeMap.dive(o);

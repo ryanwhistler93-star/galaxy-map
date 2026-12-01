@@ -115,3 +115,14 @@
 .rw-gm-dialog .rw-gm-form.two-col .form-group.wide,
 .rw-gm-dialog .rw-gm-form.two-col > p { grid-column: 1 / -1; }
 .rw-gm-dialog .rw-gm-form textarea { width: 100%; min-height: 60px; resize: vertical; }
+
+/* Maw network section in the point-of-interest dialog */
+.rw-gm-dialog .rw-gm-form .gm-maw { grid-column: 1 / -1; border-top: 1px solid rgba(127, 127, 127, 0.35); padding-top: 6px; margin-top: 4px; }
+.rw-gm-dialog .rw-gm-form .gm-maw h4 { margin: 0 0 6px; font-size: 13px; border: none; }
+.rw-gm-dialog .rw-gm-form .gm-maw .muted, .rw-gm-dialog .gm-route i { opacity: 0.65; font-weight: normal; }
+.rw-gm-dialog .rw-gm-form .gm-maw .form-group { margin-bottom: 6px; }
+.rw-gm-dialog .gm-routes { max-height: 200px; overflow-y: auto; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 4px; padding: 2px 6px; margin-top: 2px; }
+.rw-gm-dialog .gm-route { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12px; cursor: pointer; }
+.rw-gm-dialog .gm-route span:first-of-type { flex: 1; }
+.rw-gm-dialog .gm-route .dist { opacity: 0.6; font-size: 11px; white-space: nowrap; }
+#rw-galaxy-map .gm-panel .dest .muted { display: inline; font-size: 11px; }
